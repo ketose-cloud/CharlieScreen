@@ -34,6 +34,12 @@ final class AppModel: ObservableObject {
     @Published var saveLocation: SaveLocation { didSet { changed("speicherort", oldValue.rawValue, saveLocation.rawValue) { self.s.saveLocation = self.saveLocation } } }
     @Published var revealAfterRecording: Bool { didSet { changed("finderDanach", oldValue, revealAfterRecording) { self.s.revealAfterRecording = self.revealAfterRecording } } }
 
+    @Published var cameraOn: Bool { didSet { changed("kamera", oldValue, cameraOn) { self.s.cameraOn = self.cameraOn; self.onCameraChange?() } } }
+    @Published var cameraID: String { didSet { changed("kameraGeraet", oldValue, cameraID) { self.s.cameraID = self.cameraID; self.onCameraChange?() } } }
+    @Published var cameraMirror: Bool { didSet { changed("kameraSpiegeln", oldValue, cameraMirror) { self.s.cameraMirror = self.cameraMirror; self.onCameraChange?() } } }
+    @Published var cameras: [CameraDevice] = []
+    var onCameraChange: (() -> Void)?
+
     /// Woher die nächste Änderung kommt (fürs Log): „fenster“, „menü“, „overlay“.
     var source = "fenster"
 
@@ -50,6 +56,9 @@ final class AppModel: ObservableObject {
         showsGrid = s.showsGrid
         saveLocation = s.saveLocation
         revealAfterRecording = s.revealAfterRecording
+        cameraOn = s.cameraOn
+        cameraID = s.cameraID
+        cameraMirror = s.cameraMirror
         if let url = s.lastRecording { setLast(url, seconds: nil, size: nil) }
     }
 
@@ -78,6 +87,8 @@ final class AppModel: ObservableObject {
             "format": format.rawValue, "aufloesung": format.outputSize(resolution).description, "fps": fps,
             "ton": capturesAudio, "mauszeiger": showsCursor, "raster": showsGrid,
             "speicherort": saveLocation.folder.path, "finderDanach": revealAfterRecording,
+            "kamera": cameraOn, "kameraGeraet": cameras.first(where: { $0.id == cameraID })?.name ?? cameraID,
+            "kameraSpiegeln": cameraMirror, "kameras": cameras.map(\.name),
         ]
     }
 

@@ -14,6 +14,8 @@ struct RecordingRequest {
     let showsCursor: Bool
     let capturesAudio: Bool
     let fileURL: URL
+    /// Eigene Fenster, die trotzdem ins Video sollen (Kamera-Fenster).
+    var includeWindowIDs: [CGWindowID] = []
 }
 
 struct RecordingResult {
@@ -62,6 +64,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private var skippedFrames = 0
     private var failed = false
     private var audioBuffers = 0
+    private var filledFrames = 0
     private var lastStat: CMTime = .invalid
 
     /// Wird aufgerufen, wenn die Aufnahme von selbst abbricht (Bildschirm weg, Systemdialog „Stoppen“ …).
@@ -83,7 +86,9 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         // Eigene Fenster (Rahmen, Stopp-Knopf) nie mit aufnehmen
         let pid = ProcessInfo.processInfo.processIdentifier
         let own = content.applications.filter { $0.processID == pid }
-        let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
+        // … außer dem Kamera-Fenster: das soll ins Video
+        let include = content.windows.filter { req.includeWindowIDs.contains($0.windowID) }
+        let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: include)
 
         let config = SCStreamConfiguration()
         config.sourceRect = req.sourceRect
@@ -169,6 +174,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             self.repeatedFrames = 0
             self.skippedFrames = 0
             self.audioBuffers = 0
+            self.filledFrames = 0
             self.lastStat = .invalid
             self.failed = false
         }
@@ -189,6 +195,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             "aktion": "start", "displayID": Int(req.displayID), "sourceRect": Log.rect(req.sourceRect),
             "ausgabe": req.output.description, "fps": req.fps, "codec": "hevc", "mbit": Double(bitrate) / 1_000_000,
             "ton": audioInput != nil, "mauszeiger": req.showsCursor, "temp": req.fileURL.lastPathComponent,
+            "kameraFensterImVideo": !include.isEmpty,
         ]
         for (k, v) in context { fields[k] = v }
         Log.event("aufnahme", fields)
@@ -238,6 +245,22 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             // nie rückwärts und nicht schneller als die Bildrate (Zeitstempel-Zittern)
             guard CMTimeSubtract(time, lastVideoTime).seconds >= frameSeconds * 0.5 else { return }
         }
+        // Lücken füllen: ProMotion liefert bei wenig Bewegung seltener Bilder (Bericht 13.12.: 49 statt 60 fps).
+        // Das letzte Bild an den fehlenden Stellen wiederholen → gleichmäßige Bildrate in der Datei.
+        if !repeated, let last = lastPixelBuffer, lastVideoTime.isValid {
+            let gap = CMTimeSubtract(time, lastVideoTime).seconds
+            var missing = Int((gap / frameSeconds).rounded()) - 1
+            missing = min(missing, Int(2 / frameSeconds))   // höchstens 2 s auffüllen
+            var i = 1
+            while i <= missing && videoInput.isReadyForMoreMediaData {
+                let t = CMTimeAdd(lastVideoTime, CMTime(seconds: frameSeconds, preferredTimescale: 600_000))
+                guard CMTimeCompare(t, time) < 0, adaptor.append(last, withPresentationTime: t) else { break }
+                lastVideoTime = t
+                frames += 1
+                filledFrames += 1
+                i += 1
+            }
+        }
         guard videoInput.isReadyForMoreMediaData else {
             skippedFrames += 1
             return
@@ -252,8 +275,8 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             if CMTimeSubtract(time, lastStat).seconds >= 10 {
                 lastStat = time
                 Log.event("aufnahme", ["aktion": "stat", "sekunden": CMTimeSubtract(time, sessionStart).seconds,
-                                       "bilder": frames, "standbild": repeatedFrames, "uebersprungen": skippedFrames,
-                                       "tonpuffer": audioBuffers])
+                                       "bilder": frames, "standbild": repeatedFrames, "aufgefuellt": filledFrames,
+                                       "uebersprungen": skippedFrames, "tonpuffer": audioBuffers])
             }
         } else {
             reportFailureIfNeeded()
@@ -320,6 +343,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
                 let frames = self.frames
                 let seconds = CMTimeSubtract(endTime, self.sessionStart).seconds
                 Log.event("aufnahme", ["aktion": "stopp", "bilder": frames, "standbild": self.repeatedFrames,
+                                       "aufgefuellt": self.filledFrames,
                                        "uebersprungen": self.skippedFrames, "tonpuffer": self.audioBuffers,
                                        "sekunden": seconds, "fpsSchnitt": seconds > 0 ? Double(frames) / seconds : 0])
                 writer.finishWriting {

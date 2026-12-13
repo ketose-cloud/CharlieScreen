@@ -49,6 +49,29 @@ struct ControlPanelView: View {
                 .toggleStyle(.checkbox)
             }
 
+            section("Kamera-Fenster") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        Toggle("Zeigen", isOn: $model.cameraOn)
+                            .toggleStyle(.switch)
+                        if model.cameras.isEmpty {
+                            Text("Keine Kamera gefunden").foregroundColor(dim)
+                        } else {
+                            Picker("", selection: $model.cameraID) {
+                                ForEach(model.cameras, id: \.id) { c in Text(c.name).tag(c.id) }
+                            }
+                            .labelsHidden()
+                        }
+                        Toggle("Spiegeln", isOn: $model.cameraMirror)
+                            .toggleStyle(.checkbox)
+                    }
+                    Text("Liegt über allem und ist im Video, wenn es im Rahmen liegt. Ziehen = verschieben, Ecke oder Scrollen = Größe, Rechtsklick = Menü, ⌥⌘K = ein/aus.")
+                        .font(.system(size: 11))
+                        .foregroundColor(dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
             section("Speichern in") {
                 HStack(spacing: 10) {
                     Picker("", selection: $model.saveLocation) {

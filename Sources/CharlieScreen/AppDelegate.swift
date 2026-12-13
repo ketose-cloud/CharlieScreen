@@ -1,4 +1,6 @@
 import AppKit
+import AVFoundation
+import Carbon
 import CharlieCore
 import SwiftUI
 
@@ -22,6 +24,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var window: NSWindow!
     private var hotKey: HotKey?
+    private var cameraHotKey: HotKey?
+    private let camera = CameraController()
     private var timer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -39,9 +43,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buildWindow()
         showWindow(reason: "start")
 
-        hotKey = HotKey { [weak self] in
+        hotKey = HotKey(keyCode: kVK_ANSI_R, modifiers: cmdKey | optionKey, id: 1, name: "⌥⌘R") { [weak self] in
             Task { @MainActor in self?.toggle(source: "tastenkürzel") }
         }
+        cameraHotKey = HotKey(keyCode: kVK_ANSI_K, modifiers: cmdKey | optionKey, id: 2, name: "⌥⌘K") { [weak self] in
+            Task { @MainActor in self?.model.set(from: "tastenkürzel") { $0.cameraOn.toggle() } }
+        }
+        setUpCamera()
 
         if !CGPreflightScreenCaptureAccess() {
             Log.event("notiz", ["text": "Keine Bildschirmaufnahme-Erlaubnis – frage macOS"])
@@ -67,6 +75,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 sem.signal()
             }
             _ = sem.wait(timeout: .now() + 5)
+        }
+    }
+
+    // MARK: - Kamera-Fenster
+
+    private func setUpCamera() {
+        refreshCameras()
+        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.camerasChanged() }
+            }
+        }
+        camera.devicesForMenu = { [weak self] in self?.model.cameras ?? [] }
+        camera.onPickDevice = { [weak self] id in self?.model.set(from: "kamera-menü") { $0.cameraID = id } }
+        camera.onToggleMirror = { [weak self] in self?.model.set(from: "kamera-menü") { $0.cameraMirror.toggle() } }
+        camera.onHide = { [weak self] in self?.model.set(from: "kamera-menü") { $0.cameraOn = false } }
+        model.onCameraChange = { [weak self] in self?.applyCamera() }
+        applyCamera()
+    }
+
+    private func camerasChanged() {
+        refreshCameras()
+        Log.event("kamera", ["aktion": "geraete-geaendert", "kameras": model.cameras.map(\.name)])
+        if model.cameraOn { applyCamera() }
+    }
+
+    private func refreshCameras() {
+        model.cameras = CameraController.devices()
+        if !model.cameras.contains(where: { $0.id == model.cameraID }), let first = model.cameras.first {
+            model.set(from: "automatisch") { $0.cameraID = first.id }
+        }
+    }
+
+    private func applyCamera() {
+        guard model.cameraOn else {
+            camera.hide()
+            return
+        }
+        camera.show(deviceID: model.cameraID, mirror: model.cameraMirror) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .shown, .askingPermission:
+                break
+            case .denied:
+                self.model.set(from: "system") { $0.cameraOn = false }
+                self.showCameraPermissionHelp()
+            case .noCamera:
+                self.model.set(from: "system") { $0.cameraOn = false }
+                self.showError("Keine Kamera gefunden.", nil)
+            }
+        }
+    }
+
+    private func showCameraPermissionHelp() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Kamera erlauben"
+        alert.informativeText = "Schalte CharlieScreen unter Systemeinstellungen › Datenschutz & Sicherheit › Kamera ein."
+        alert.addButton(withTitle: "Einstellungen öffnen")
+        alert.addButton(withTitle: "Später")
+        if alert.runModal() == .alertFirstButtonReturn,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -175,9 +246,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let output = sel.format.outputSize(model.resolution)
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("CharlieScreen-\(UUID().uuidString.prefix(8)).mp4")
-        let req = RecordingRequest(displayID: sel.displayID, sourceRect: sel.sourceRect, output: output,
+        var req = RecordingRequest(displayID: sel.displayID, sourceRect: sel.sourceRect, output: output,
                                    fps: model.fps, showsCursor: model.showsCursor,
                                    capturesAudio: model.capturesAudio, fileURL: tmp)
+        if let id = camera.visibleWindowID { req.includeWindowIDs = [id] }
         let native = FrameGeometry.nativePixels(sel.rect, scale: sel.scale)
         let recorder = Recorder()
         recorder.onUnexpectedStop = { [weak self] error in
@@ -341,6 +413,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         submenu(menu, "Auflösung: \(model.format.outputSize(model.resolution))", resMenu)
 
         addToggle(menu, "Ton vom Mac aufnehmen", model.capturesAudio, #selector(toggleAudio))
+        addToggle(menu, "Kamera-Fenster (⌥⌘K)", model.cameraOn, #selector(toggleCamera))
         menu.addItem(.separator())
 
         if let last = model.last {
@@ -396,6 +469,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func toggleAudio() { model.set(from: "menü") { $0.capturesAudio.toggle() } }
+    @objc private func toggleCamera() { model.set(from: "menü") { $0.cameraOn.toggle() } }
     @objc private func playLast() { model.playLast() }
     @objc private func revealLast() { model.revealLast() }
     @objc private func airDropLast() { model.airDropLast() }

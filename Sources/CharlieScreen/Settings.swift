@@ -100,6 +100,26 @@ final class Settings {
         set { d.set(newValue?.path, forKey: "lastRecording") }
     }
 
+    var cameraOn: Bool {
+        get { d.bool(forKey: "cameraOn") }
+        set { d.set(newValue, forKey: "cameraOn") }
+    }
+
+    var cameraID: String {
+        get { d.string(forKey: "cameraID") ?? "" }
+        set { d.set(newValue, forKey: "cameraID") }
+    }
+
+    var cameraMirror: Bool {
+        get { d.object(forKey: "cameraMirror") as? Bool ?? true }
+        set { d.set(newValue, forKey: "cameraMirror") }
+    }
+
+    var cameraFrame: CGRect? {
+        get { d.string(forKey: "cameraFrame").flatMap(FrameGeometry.decode) }
+        set { d.set(newValue.map(FrameGeometry.encode), forKey: "cameraFrame") }
+    }
+
     var lastDisplayID: CGDirectDisplayID? {
         get { (d.object(forKey: "lastDisplayID") as? NSNumber).map { CGDirectDisplayID($0.uint32Value) } }
         set { d.set(newValue.map { NSNumber(value: $0) }, forKey: "lastDisplayID") }
