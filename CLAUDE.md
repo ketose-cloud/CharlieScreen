@@ -58,6 +58,12 @@ Farb-Tags, Datenrate).
   `ignoresMouseEvents = false` ausdrücklich gesetzt und das Innere mit Alpha 0,01 gefüllt. Der Nutzer mochte aber, dass er darunter
   das Webcam-Fenster verschieben konnte, deshalb gilt: **⌘ halten = durchklicken** (Timer fragt `NSEvent.modifierFlags` ab, ohne
   Bedienungshilfen).
+- **0.3.0** – Bericht 13.12. 19:11 (MacBookPro18,4 = 14" M1 Max, 1512×982 pt, macOS 26.6): Ablauf funktioniert, HEVC, Rec. 709
+  und A/V passen (Bild minus Ton 0,09 s). Es kamen aber nur 49 fps an, weil ProMotion bei wenig Bewegung seltener Bilder liefert. Jetzt
+  füllt `Recorder.append` Lücken mit dem letzten Bild (`aufgefuellt` im Log). Neu: **Kamera-Fenster** (`CameraWindow.swift`), weil
+  Photo Booth sich nicht kleiner ziehen lässt. Es nutzt AVCaptureSession + PreviewLayer in einem randlosen Panel über dem Overlay
+  (Level screenSaver+1), das Seitenverhältnis der Kamera bleibt fest. Es wird über `exceptingWindows` mit aufgenommen, obwohl die
+  eigene App ausgeschlossen ist. Bedienung: ⌥⌘K; Hotkeys prüfen jetzt ihre ID.
 
 ## Design-Entscheidungen
 - **Eigene schlanke App statt BetterCapture-Fork:** Der Nutzer braucht nur Bereich + Format + Systemton. BetterCapture braucht Xcode

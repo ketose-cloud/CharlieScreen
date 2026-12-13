@@ -31,6 +31,11 @@ Alternativ ohne Bauen: **Releases › Test build** öffnen, die `.zip` laden, `C
 - Nach dem Stopp kommt das Fenster mit der fertigen Aufnahme zurück. Dort gibt es Abspielen, Im Finder und AirDrop.
 - **Bericht für Claude** packt alles, was du in den letzten 24 Stunden gemacht hast, in eine Datei und zeigt sie im Finder. Die Datei mitschicken. Darin stehen Klicks, Rahmen-Bewegungen, Einstellungen, Aufnahme-Statistik und die Nachmessung jeder Datei (Codec, fps, Dauer von Bild und Ton).
 
+**Kamera-Fenster** (Mini-Fenster › Kamera-Fenster › Zeigen, oder **⌥⌘K**):
+- Zur Wahl stehen alle Kameras des Macs: eingebaut, extern oder das iPhone als Kamera.
+- Ziehen = verschieben. Ecke ziehen oder Scrollen = Größe; das Seitenverhältnis der Kamera bleibt dabei fest. Rechtsklick = Kamera, Spiegeln, Größe, Ausblenden.
+- Das Fenster liegt über allem, auch über dem Rahmen, und kommt mit ins Video, wenn es im Rahmen liegt.
+
 **Rahmen:**
 - **⌘ gedrückt halten:** Klicks gehen durch den Rahmen und das Overlay auf die Fenster darunter, z. B. um das Webcam-Fenster zu verschieben. Der Rahmen ist dann gelb gestrichelt. Loslassen, und der Rahmen ist wieder dran.
 - **⌥⌘R** (oder Klick auf das Kreis-Symbol oben rechts) zeigt den Rahmen. Nochmal **⌥⌘R** stoppt die Aufnahme.
