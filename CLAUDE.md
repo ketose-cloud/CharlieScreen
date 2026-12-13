@@ -64,6 +64,10 @@ Farb-Tags, Datenrate).
   Photo Booth sich nicht kleiner ziehen lässt. Es nutzt AVCaptureSession + PreviewLayer in einem randlosen Panel über dem Overlay
   (Level screenSaver+1), das Seitenverhältnis der Kamera bleibt fest. Es wird über `exceptingWindows` mit aufgenommen, obwohl die
   eigene App ausgeschlossen ist. Bedienung: ⌥⌘K; Hotkeys prüfen jetzt ihre ID.
+- **0.4.0** – Feedback: 16:9 sieht nicht immer gut aus, das Fenster wirkt zu selbstgebaut. Jetzt gibt es Kamera-Formate (16:9, 4:3, 1:1,
+  4:5, 9:16), mittig zugeschnitten mit `resizeAspectFill`. Neu ist auch ein **macOS-Fensterrahmen** (Titelleiste, die mit der Breite
+  skaliert, maximal 28 pt, Ampel, Kameraname, Schatten). Die **Ampel-Punkte sind Format-Knöpfe**: rot 16:9, gelb 1:1, grün 4:5
+  (`CameraFormat.dots`). Beim Drüberfahren zeigen sie die Form des Formats. Der Rahmen ist abschaltbar.
 
 ## Design-Entscheidungen
 - **Eigene schlanke App statt BetterCapture-Fork:** Der Nutzer braucht nur Bereich + Format + Systemton. BetterCapture braucht Xcode

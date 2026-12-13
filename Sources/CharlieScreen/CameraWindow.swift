@@ -6,15 +6,49 @@ struct CameraDevice: Hashable {
     let name: String
 }
 
-/// Schwebendes Kamera-Fensterchen: beliebige Kamera des Macs (eingebaut, extern, iPhone), so klein oder groß wie
-/// gewünscht, Seitenverhältnis der Kamera bleibt fest. Liegt über allem (auch über dem Rahmen-Overlay) und ist als
-/// einziges eigenes Fenster in der Aufnahme sichtbar.
-///   ziehen = verschieben · Ecke ziehen / scrollen = Größe · Rechtsklick = Menü
+/// Format des Kamerabilds. Das Bild wird mittig zugeschnitten (nicht verzerrt).
+enum CameraFormat: String, CaseIterable {
+    case wide = "16:9"
+    case classic = "4:3"
+    case square = "1:1"
+    case portrait = "4:5"
+    case tall = "9:16"
+
+    var aspect: CGFloat {
+        switch self {
+        case .wide: return 16.0 / 9.0
+        case .classic: return 4.0 / 3.0
+        case .square: return 1
+        case .portrait: return 4.0 / 5.0
+        case .tall: return 9.0 / 16.0
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .wide: return "16:9 quer"
+        case .classic: return "4:3 quer"
+        case .square: return "1:1 quadratisch"
+        case .portrait: return "4:5 hoch"
+        case .tall: return "9:16 hoch"
+        }
+    }
+
+    /// Die drei Ampel-Punkte: rot, gelb, grün.
+    static let dots: [CameraFormat] = [.wide, .square, .portrait]
+}
+
+/// Schwebendes Kamera-Fensterchen im macOS-Look: Titelleiste mit den drei Punkten (= Formate), Kameraname,
+/// runde Ecken, Schatten. Beliebige Kamera, beliebig klein, Format fest. Liegt über allem (auch über dem
+/// Rahmen-Overlay) und ist als einziges eigenes Fenster in der Aufnahme sichtbar.
+///   ziehen = verschieben · Ecke ziehen / scrollen = Größe · Punkte = Format · Rechtsklick = Menü
 @MainActor
 final class CameraController: NSObject {
-    /// Aktionen aus dem Rechtsklick-Menü (setzt der AppDelegate, damit Fenster und Einstellungen gleich bleiben).
+    /// Aktionen aus Fenster und Rechtsklick-Menü (setzt der AppDelegate, damit Mini-Fenster und Einstellungen gleich bleiben).
     var onPickDevice: ((String) -> Void)?
+    var onPickFormat: ((CameraFormat, String) -> Void)?
     var onToggleMirror: (() -> Void)?
+    var onToggleChrome: (() -> Void)?
     var onHide: (() -> Void)?
     var devicesForMenu: (() -> [CameraDevice])?
 
@@ -23,8 +57,10 @@ final class CameraController: NSObject {
     private let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "charliescreen.kamera")
     private var input: AVCaptureDeviceInput?
-    private(set) var aspect: CGFloat = 16.0 / 9.0
     private(set) var deviceID: String?
+    private(set) var deviceName = ""
+    private(set) var format: CameraFormat = .wide
+    private(set) var chrome = true
     private(set) var mirror = true
 
     static let minWidth: CGFloat = 80
@@ -42,12 +78,40 @@ final class CameraController: NSObject {
         return s.devices.map { CameraDevice(id: $0.uniqueID, name: $0.localizedName) }
     }
 
+    private static var deviceTypes: [AVCaptureDevice.DeviceType] {
+        var types: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera]
+        if #available(macOS 14.0, *) {
+            types += [.external, .continuityCamera]
+        } else {
+            types.append(.externalUnknown)
+        }
+        return types
+    }
+
+    // MARK: - Maße
+
+    /// Höhe der Titelleiste: wächst mit dem Fenster (wie ein verkleinertes echtes Fenster), höchstens 28 pt wie bei macOS.
+    func barHeight(forWidth w: CGFloat) -> CGFloat {
+        chrome ? min(28, max(12, w * 0.07)) : 0
+    }
+
+    func height(forWidth w: CGFloat) -> CGFloat {
+        w / format.aspect + barHeight(forWidth: w)
+    }
+
     // MARK: - Ein / aus
 
     enum ShowResult { case shown, askingPermission, denied, noCamera }
 
-    /// Zeigt das Fenster mit dieser Kamera. `completion` kommt nach der Erlaubnis-Frage nochmal.
-    func show(deviceID wanted: String, mirror: Bool, completion: @escaping (ShowResult) -> Void) {
+    struct Options: Equatable {
+        var deviceID: String
+        var format: CameraFormat
+        var mirror: Bool
+        var chrome: Bool
+    }
+
+    /// Zeigt das Fenster mit diesen Einstellungen. `completion` kommt nach der Erlaubnis-Frage nochmal.
+    func show(_ o: Options, completion: @escaping (ShowResult) -> Void) {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             break
@@ -56,7 +120,7 @@ final class CameraController: NSObject {
             AVCaptureDevice.requestAccess(for: .video) { ok in
                 Task { @MainActor in
                     Log.event("kamera", ["aktion": ok ? "erlaubt" : "abgelehnt"])
-                    if ok { self.show(deviceID: wanted, mirror: mirror, completion: completion) } else { completion(.denied) }
+                    if ok { self.show(o, completion: completion) } else { completion(.denied) }
                 }
             }
             completion(.askingPermission)
@@ -69,26 +133,30 @@ final class CameraController: NSObject {
 
         let all = AVCaptureDevice.DiscoverySession(
             deviceTypes: CameraController.deviceTypes, mediaType: .video, position: .unspecified).devices
-        guard let device = all.first(where: { $0.uniqueID == wanted }) ?? AVCaptureDevice.default(for: .video) ?? all.first else {
+        guard let device = all.first(where: { $0.uniqueID == o.deviceID }) ?? AVCaptureDevice.default(for: .video) ?? all.first else {
             Log.event("fehler", ["wo": "kamera", "text": "Keine Kamera gefunden"])
             completion(.noCamera)
             return
         }
 
-        if device.uniqueID != deviceID {
-            configure(device)
-        }
-        self.mirror = mirror
+        let wasVisible = isVisible
+        if device.uniqueID != deviceID { configure(device) }
+        let layoutChanged = o.format != format || o.chrome != chrome
+        format = o.format
+        chrome = o.chrome
+        mirror = o.mirror
         ensurePanel()
-        cameraView?.setMirror(mirror)
-        fitPanelToAspect()
+        cameraView?.apply(mirror: mirror, chrome: chrome, title: deviceName, format: format)
+        if layoutChanged || !wasVisible { fitPanel() }
         panel?.orderFrontRegardless()
         let session = self.session
         sessionQueue.async {
             if !session.isRunning { session.startRunning() }
         }
-        Log.event("kamera", ["aktion": "an", "geraet": device.localizedName, "seitenverhaeltnis": Double(aspect),
-                             "spiegeln": mirror, "fenster": Log.rect(panel?.frame ?? .zero)])
+        if !wasVisible {
+            Log.event("kamera", ["aktion": "an", "geraet": deviceName, "format": format.rawValue, "spiegeln": mirror,
+                                 "rahmen": chrome, "fenster": Log.rect(panel?.frame ?? .zero)])
+        }
         completion(.shown)
     }
 
@@ -100,21 +168,6 @@ final class CameraController: NSObject {
         sessionQueue.async {
             if session.isRunning { session.stopRunning() }
         }
-    }
-
-    func setMirror(_ m: Bool) {
-        mirror = m
-        cameraView?.setMirror(m)
-    }
-
-    private static var deviceTypes: [AVCaptureDevice.DeviceType] {
-        var types: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera]
-        if #available(macOS 14.0, *) {
-            types += [.external, .continuityCamera]
-        } else {
-            types.append(.externalUnknown)
-        }
-        return types
     }
 
     private func configure(_ device: AVCaptureDevice) {
@@ -133,12 +186,10 @@ final class CameraController: NSObject {
         if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
         session.commitConfiguration()
         deviceID = device.uniqueID
+        deviceName = device.localizedName
         let dims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
-        if dims.width > 0 && dims.height > 0 {
-            aspect = CGFloat(dims.width) / CGFloat(dims.height)
-        }
         Log.event("kamera", ["aktion": "geraet", "geraet": device.localizedName,
-                             "format": "\(dims.width)×\(dims.height)", "id": device.uniqueID])
+                             "kameraformat": "\(dims.width)×\(dims.height)", "id": device.uniqueID])
     }
 
     // MARK: - Fenster
@@ -152,7 +203,7 @@ final class CameraController: NSObject {
         p.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
         p.isOpaque = false
         p.backgroundColor = .clear
-        p.hasShadow = false
+        p.hasShadow = true                   // echter Fensterschatten, kommt mit ins Video
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false
         p.acceptsMouseMovedEvents = true
@@ -166,19 +217,26 @@ final class CameraController: NSObject {
 
     private func defaultFrame() -> CGRect {
         let vf = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-        let w: CGFloat = 240
-        let h = w / aspect
+        let w: CGFloat = 260
+        let h = height(forWidth: w)
         return CGRect(x: vf.maxX - w - 24, y: vf.minY + 24, width: w, height: h)
     }
 
-    /// Höhe ans Seitenverhältnis der Kamera anpassen (Breite und Mitte bleiben).
-    private func fitPanelToAspect() {
+    /// Höhe an Format und Titelleiste anpassen (Breite und Mitte bleiben).
+    private func fitPanel() {
         guard let panel else { return }
         let f = panel.frame
-        let h = f.width / aspect
-        guard abs(h - f.height) > 0.5 else { return }
-        panel.setFrame(CGRect(x: f.minX, y: f.midY - h / 2, width: f.width, height: h), display: true)
+        let h = height(forWidth: f.width)
+        if abs(h - f.height) > 0.5 {
+            setPanelFrame(CGRect(x: f.minX, y: f.midY - h / 2, width: f.width, height: h))
+        }
         saveFrame()
+    }
+
+    func setPanelFrame(_ r: CGRect) {
+        guard let panel else { return }
+        panel.setFrame(r, display: true)
+        panel.invalidateShadow()
     }
 
     func saveFrame() {
@@ -191,54 +249,72 @@ final class CameraController: NSObject {
         let old = panel.frame
         let maxW = (panel.screen ?? NSScreen.main)?.frame.width ?? 3000
         let w = min(max(width, CameraController.minWidth), maxW)
-        let h = w / aspect
-        panel.setFrame(CGRect(x: old.midX - w / 2, y: old.midY - h / 2, width: w, height: h), display: true)
+        let h = height(forWidth: w)
+        setPanelFrame(CGRect(x: old.midX - w / 2, y: old.midY - h / 2, width: w, height: h))
         saveFrame()
         if why != "scrollen" {
             Log.event("kamera", ["aktion": "groesse-\(why)", "von": Log.rect(old), "nach": Log.rect(panel.frame)])
         }
     }
 
+    func dotClicked(_ f: CameraFormat) {
+        onPickFormat?(f, "ampel")
+    }
+
     func contextMenu() -> NSMenu {
         let menu = NSMenu()
+        func item(_ title: String, _ action: Selector, on: Bool = false) -> NSMenuItem {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            i.target = self
+            i.state = on ? .on : .off
+            return i
+        }
+
+        let formatMenu = NSMenu()
+        for f in CameraFormat.allCases {
+            let i = item(f.label, #selector(menuFormat(_:)), on: f == format)
+            i.representedObject = f.rawValue
+            formatMenu.addItem(i)
+        }
+        let formatItem = NSMenuItem(title: "Format", action: nil, keyEquivalent: "")
+        formatItem.submenu = formatMenu
+        menu.addItem(formatItem)
+
         let devMenu = NSMenu()
         for d in devicesForMenu?() ?? [] {
-            let item = NSMenuItem(title: d.name, action: #selector(menuPickDevice(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = d.id
-            item.state = d.id == deviceID ? .on : .off
-            devMenu.addItem(item)
+            let i = item(d.name, #selector(menuPickDevice(_:)), on: d.id == deviceID)
+            i.representedObject = d.id
+            devMenu.addItem(i)
         }
         let devItem = NSMenuItem(title: "Kamera", action: nil, keyEquivalent: "")
         devItem.submenu = devMenu
         menu.addItem(devItem)
 
-        let mirrorItem = NSMenuItem(title: "Spiegeln", action: #selector(menuMirror), keyEquivalent: "")
-        mirrorItem.target = self
-        mirrorItem.state = mirror ? .on : .off
-        menu.addItem(mirrorItem)
-
         let sizeMenu = NSMenu()
         for (title, w) in [("Mini", 120.0), ("Klein", 180.0), ("Mittel", 280.0), ("Groß", 440.0)] {
-            let item = NSMenuItem(title: title, action: #selector(menuSize(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = Int(w)
-            sizeMenu.addItem(item)
+            let i = item(title, #selector(menuSize(_:)))
+            i.tag = Int(w)
+            sizeMenu.addItem(i)
         }
         let sizeItem = NSMenuItem(title: "Größe", action: nil, keyEquivalent: "")
         sizeItem.submenu = sizeMenu
         menu.addItem(sizeItem)
+
+        menu.addItem(item("Fensterrahmen (macOS-Look)", #selector(menuChrome), on: chrome))
+        menu.addItem(item("Spiegeln", #selector(menuMirror), on: mirror))
         menu.addItem(.separator())
-        let hideItem = NSMenuItem(title: "Kamera ausblenden (⌥⌘K)", action: #selector(menuHide), keyEquivalent: "")
-        hideItem.target = self
-        menu.addItem(hideItem)
+        menu.addItem(item("Kamera ausblenden (⌥⌘K)", #selector(menuHide)))
         return menu
     }
 
+    @objc private func menuFormat(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let f = CameraFormat(rawValue: raw) { onPickFormat?(f, "kamera-menü") }
+    }
     @objc private func menuPickDevice(_ sender: NSMenuItem) {
         if let id = sender.representedObject as? String { onPickDevice?(id) }
     }
     @objc private func menuMirror() { onToggleMirror?() }
+    @objc private func menuChrome() { onToggleChrome?() }
     @objc private func menuSize(_ sender: NSMenuItem) { resize(width: CGFloat(sender.tag), why: "menü") }
     @objc private func menuHide() { onHide?() }
 }
@@ -247,62 +323,163 @@ final class CameraPanel: NSPanel {
     override var canBecomeKey: Bool { false }
 }
 
-/// Zeigt das Kamerabild, kümmert sich um Verschieben und Größe.
+/// Zeichnet das Fenster (Titelleiste, Ampel, Titel) und das Kamerabild; kümmert sich um Verschieben und Größe.
 @MainActor
 final class CameraView: NSView {
     private let preview: AVCaptureVideoPreviewLayer
     private weak var controller: CameraController?
 
+    private let root = CALayer()
+    private let bar = CALayer()
+    private let hairline = CALayer()
+    private let titleLayer = CATextLayer()
+    private var dotLayers: [CAShapeLayer] = []
+    private var glyphLayers: [CAShapeLayer] = []
+
+    private var chrome = true
+    private var mirror = true
+    private var format: CameraFormat = .wide
+    private var hoveringBar = false
+
+    // Ampel-Farben wie macOS (Füllung, Rand)
+    private static let dotColors: [(UInt32, UInt32)] = [(0xff5f57, 0xe0443e), (0xfebc2e, 0xdea123), (0x28c840, 0x1aab29)]
+
     private enum Drag {
         case none
         case move(startMouse: CGPoint, startOrigin: CGPoint)
         case resize(anchor: CGPoint, dirX: CGFloat, dirY: CGFloat)
+        case dot(Int)
     }
     private var drag: Drag = .none
     private var dragStartFrame: CGRect = .zero
     private var scrollStart: CGRect?
-    private let corner: CGFloat = 18
+    private let corner: CGFloat = 16
 
     init(frame: CGRect, session: AVCaptureSession, controller: CameraController) {
         preview = AVCaptureVideoPreviewLayer(session: session)
         self.controller = controller
         super.init(frame: frame)
-        let root = CALayer()
-        root.cornerRadius = 12
+
         root.masksToBounds = true
-        root.backgroundColor = NSColor.black.cgColor
-        root.borderWidth = 1
-        root.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        root.backgroundColor = Theme.hex(0x1c1c1e).cgColor
+        root.borderWidth = 0.5
+        root.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
         layer = root
         wantsLayer = true
-        preview.videoGravity = .resizeAspectFill
-        preview.frame = bounds
+
+        preview.videoGravity = .resizeAspectFill   // mittig zuschneiden
         root.addSublayer(preview)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeAlways, .inVisibleRect, .cursorUpdate],
+
+        bar.backgroundColor = Theme.hex(0x2c2c2e).cgColor
+        hairline.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
+        bar.addSublayer(hairline)
+        titleLayer.alignmentMode = .center
+        titleLayer.foregroundColor = NSColor.white.withAlphaComponent(0.55).cgColor
+        titleLayer.truncationMode = .end
+        bar.addSublayer(titleLayer)
+        for (fill, stroke) in CameraView.dotColors {
+            let d = CAShapeLayer()
+            d.fillColor = Theme.hex(fill).cgColor
+            d.strokeColor = Theme.hex(stroke).cgColor
+            bar.addSublayer(d)
+            dotLayers.append(d)
+            let g = CAShapeLayer()
+            g.fillColor = nil
+            g.strokeColor = NSColor.black.withAlphaComponent(0.6).cgColor
+            g.isHidden = true
+            d.addSublayer(g)
+            glyphLayers.append(g)
+        }
+        root.addSublayer(bar)
+
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
                                        owner: self))
+        layoutChrome()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) wird nicht benutzt") }
 
-    override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        let t = preview.affineTransform()
-        preview.setAffineTransform(.identity)
-        preview.frame = bounds
-        preview.setAffineTransform(t)
-        CATransaction.commit()
-    }
-
-    /// Spiegeln über die Ebene (eindeutig, egal was die Kamera-Verbindung automatisch macht).
-    func setMirror(_ mirror: Bool) {
+    func apply(mirror: Bool, chrome: Bool, title: String, format: CameraFormat) {
+        self.mirror = mirror
+        self.chrome = chrome
+        self.format = format
+        titleLayer.string = title
         if let c = preview.connection, c.isVideoMirroringSupported {
             c.automaticallyAdjustsVideoMirroring = false
             c.isVideoMirrored = false
         }
-        preview.setAffineTransform(mirror ? CGAffineTransform(scaleX: -1, y: 1) : .identity)
+        layoutChrome()
     }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        let scale = window?.backingScaleFactor ?? 2
+        titleLayer.contentsScale = scale
+        for l in dotLayers + glyphLayers { l.contentsScale = scale }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        layoutChrome()
+    }
+
+    private var barHeight: CGFloat { controller?.barHeight(forWidth: bounds.width) ?? 0 }
+
+    private func dotRects() -> [CGRect] {
+        let bh = barHeight
+        let s = bh / 28
+        let d = 12 * s
+        return (0..<3).map { i in
+            CGRect(x: (14 + 20 * CGFloat(i)) * s - d / 2, y: bounds.height - bh / 2 - d / 2, width: d, height: d)
+        }
+    }
+
+    private func layoutChrome() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let w = bounds.width, h = bounds.height
+        let bh = chrome ? barHeight : 0
+        root.cornerRadius = chrome ? min(10, max(4, w * 0.035)) : min(12, max(4, w * 0.04))
+
+        // Kamerabild unter der Leiste; Spiegeln über die Ebene (eindeutig)
+        preview.setAffineTransform(.identity)
+        preview.frame = CGRect(x: 0, y: 0, width: w, height: max(0, h - bh))
+        preview.setAffineTransform(mirror ? CGAffineTransform(scaleX: -1, y: 1) : .identity)
+
+        bar.isHidden = !chrome
+        bar.frame = CGRect(x: 0, y: h - bh, width: w, height: bh)
+        hairline.frame = CGRect(x: 0, y: 0, width: w, height: 0.5)
+
+        let s = bh / 28
+        let rects = dotRects()
+        for (i, d) in dotLayers.enumerated() {
+            let r = rects[i].offsetBy(dx: 0, dy: -(h - bh))       // in Leisten-Koordinaten
+            d.frame = r
+            d.path = CGPath(ellipseIn: CGRect(origin: .zero, size: r.size), transform: nil)
+            d.lineWidth = max(0.5, 0.5 * s)
+            // Symbol im Punkt: die Form des Formats (wie macOS beim Drüberfahren ×, −, ↔ zeigt)
+            let f = CameraFormat.dots[i]
+            let box = r.width * 0.56
+            let gw = f.aspect >= 1 ? box : box * f.aspect
+            let gh = f.aspect >= 1 ? box / f.aspect : box
+            let g = glyphLayers[i]
+            g.frame = CGRect(origin: .zero, size: r.size)
+            g.path = CGPath(rect: CGRect(x: (r.width - gw) / 2, y: (r.height - gh) / 2, width: gw, height: gh), transform: nil)
+            g.lineWidth = max(0.8, 1.1 * s)
+            g.fillColor = f == format ? NSColor.black.withAlphaComponent(0.45).cgColor : nil
+            g.isHidden = !hoveringBar
+        }
+
+        let fontSize = 12.5 * s
+        titleLayer.fontSize = fontSize
+        titleLayer.font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+        let left = (14 + 20 * 2) * s + 10 * s
+        titleLayer.frame = CGRect(x: left, y: (bh - fontSize * 1.25) / 2, width: max(0, w - 2 * left), height: fontSize * 1.25)
+        titleLayer.isHidden = w < 200
+        CATransaction.commit()
+    }
+
+    // MARK: Maus
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -310,8 +487,16 @@ final class CameraView: NSView {
         let nearLeft = p.x < corner, nearRight = p.x > bounds.width - corner
         let nearBottom = p.y < corner, nearTop = p.y > bounds.height - corner
         if (nearLeft || nearRight) && (nearBottom || nearTop) {
+            // oben links liegt die Ampel – dort nicht skalieren
+            if nearTop && nearLeft && chrome { return nil }
             return (nearRight ? 1 : -1, nearTop ? 1 : -1)
         }
+        return nil
+    }
+
+    private func dotHit(_ p: CGPoint) -> Int? {
+        guard chrome else { return nil }
+        for (i, r) in dotRects().enumerated() where r.insetBy(dx: -3, dy: -3).contains(p) { return i }
         return nil
     }
 
@@ -319,7 +504,10 @@ final class CameraView: NSView {
         guard let window else { return }
         let p = convert(event.locationInWindow, from: nil)
         dragStartFrame = window.frame
-        if let (dx, dy) = cornerHit(p) {
+        if let i = dotHit(p) {
+            drag = .dot(i)
+            dotLayers[i].opacity = 0.7
+        } else if let (dx, dy) = cornerHit(p) {
             let f = window.frame
             let anchor = CGPoint(x: dx > 0 ? f.minX : f.maxX, y: dy > 0 ? f.minY : f.maxY)
             drag = .resize(anchor: anchor, dirX: dx, dirY: dy)
@@ -336,33 +524,36 @@ final class CameraView: NSView {
         case .move(let startMouse, let startOrigin):
             window.setFrameOrigin(CGPoint(x: startOrigin.x + m.x - startMouse.x, y: startOrigin.y + m.y - startMouse.y))
         case .resize(let a, let dx, let dy):
-            let aspect = controller.aspect
             let maxW = (window.screen ?? NSScreen.main)?.frame.width ?? 3000
-            var w = max(abs(m.x - a.x), abs(m.y - a.y) * aspect)
+            // Breite aus der größeren Bewegung; Höhe = Bild im Format + Titelleiste
+            let fromHeight = (abs(m.y - a.y) - controller.barHeight(forWidth: abs(m.x - a.x))) * controller.format.aspect
+            var w = max(abs(m.x - a.x), fromHeight)
             w = min(max(w, CameraController.minWidth), maxW)
-            let h = w / aspect
-            let x = dx > 0 ? a.x : a.x - w
-            let y = dy > 0 ? a.y : a.y - h
-            window.setFrame(CGRect(x: x, y: y, width: w, height: h), display: true)
-        case .none:
+            let h = controller.height(forWidth: w)
+            controller.setPanelFrame(CGRect(x: dx > 0 ? a.x : a.x - w, y: dy > 0 ? a.y : a.y - h, width: w, height: h))
+        case .dot, .none:
             break
         }
     }
 
     override func mouseUp(with event: NSEvent) {
         guard let window else { return }
-        let kind: String
+        let p = convert(event.locationInWindow, from: nil)
+        var kind = ""
         switch drag {
         case .move: kind = "verschoben"
         case .resize: kind = "groesse-ecke"
-        case .none: kind = ""
+        case .dot(let i):
+            dotLayers[i].opacity = 1
+            if dotHit(p) == i { controller?.dotClicked(CameraFormat.dots[i]) }
+        case .none: break
         }
         drag = .none
         if !kind.isEmpty && window.frame != dragStartFrame {
             controller?.saveFrame()
             Log.event("kamera", ["aktion": kind, "von": Log.rect(dragStartFrame), "nach": Log.rect(window.frame)])
         }
-        updateCursor(convert(event.locationInWindow, from: nil))
+        updateHover(p)
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -388,14 +579,31 @@ final class CameraView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        updateCursor(convert(event.locationInWindow, from: nil))
+        updateHover(convert(event.locationInWindow, from: nil))
     }
 
-    override func cursorUpdate(with event: NSEvent) {
-        updateCursor(convert(event.locationInWindow, from: nil))
+    override func mouseEntered(with event: NSEvent) {
+        updateHover(convert(event.locationInWindow, from: nil))
     }
 
-    private func updateCursor(_ p: CGPoint) {
-        if cornerHit(p) != nil { NSCursor.crosshair.set() } else { NSCursor.openHand.set() }
+    override func mouseExited(with event: NSEvent) {
+        updateHover(CGPoint(x: -100, y: -100))
+    }
+
+    private func updateHover(_ p: CGPoint) {
+        let overBar = chrome && bounds.contains(p) && p.y > bounds.height - barHeight
+        if overBar != hoveringBar {
+            hoveringBar = overBar
+            layoutChrome()
+        }
+        guard bounds.contains(p) else { return }
+        if dotHit(p) != nil {
+            NSCursor.pointingHand.set()
+        } else if cornerHit(p) != nil {
+            NSCursor.crosshair.set()
+        } else {
+            NSCursor.openHand.set()
+        }
+        toolTip = dotHit(p).map { "Format \(CameraFormat.dots[$0].label)" }
     }
 }

@@ -33,7 +33,8 @@ Alternativ ohne Bauen: **Releases › Test build** öffnen, die `.zip` laden, `C
 
 **Kamera-Fenster** (Mini-Fenster › Kamera-Fenster › Zeigen, oder **⌥⌘K**):
 - Zur Wahl stehen alle Kameras des Macs: eingebaut, extern oder das iPhone als Kamera.
-- Ziehen = verschieben. Ecke ziehen oder Scrollen = Größe; das Seitenverhältnis der Kamera bleibt dabei fest. Rechtsklick = Kamera, Spiegeln, Größe, Ausblenden.
+- Das Fenster sieht aus wie ein macOS-Fenster mit Titelleiste und den drei Ampel-Punkten. Die **Punkte wechseln das Format**: rot = 16:9, gelb = 1:1, grün = 4:5 hoch. Im Mini-Fenster gibt es zusätzlich 4:3 und 9:16. Das Bild wird mittig zugeschnitten, nicht verzerrt. Der Fensterrahmen ist abschaltbar.
+- Ziehen = verschieben. Ecke ziehen oder Scrollen = Größe; das Format bleibt dabei fest. Rechtsklick = Format, Kamera, Größe, Fensterrahmen, Spiegeln, Ausblenden.
 - Das Fenster liegt über allem, auch über dem Rahmen, und kommt mit ins Video, wenn es im Rahmen liegt.
 
 **Rahmen:**

@@ -62,10 +62,18 @@ struct ControlPanelView: View {
                             }
                             .labelsHidden()
                         }
-                        Toggle("Spiegeln", isOn: $model.cameraMirror)
-                            .toggleStyle(.checkbox)
                     }
-                    Text("Liegt über allem und ist im Video, wenn es im Rahmen liegt. Ziehen = verschieben, Ecke oder Scrollen = Größe, Rechtsklick = Menü, ⌥⌘K = ein/aus.")
+                    Picker("", selection: $model.cameraFormat) {
+                        ForEach(CameraFormat.allCases, id: \.self) { f in Text(f.rawValue).tag(f) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    HStack(spacing: 16) {
+                        Toggle("macOS-Fensterrahmen", isOn: $model.cameraChrome)
+                        Toggle("Spiegeln", isOn: $model.cameraMirror)
+                    }
+                    .toggleStyle(.checkbox)
+                    Text("Ampel-Punkte im Fenster: rot = 16:9, gelb = 1:1, grün = 4:5. Ziehen = verschieben, Ecke oder Scrollen = Größe, Rechtsklick = Menü, ⌥⌘K = ein/aus. Liegt das Fenster im Rahmen, ist es im Video.")
                         .font(.system(size: 11))
                         .foregroundColor(dim)
                         .fixedSize(horizontal: false, vertical: true)

@@ -115,6 +115,16 @@ final class Settings {
         set { d.set(newValue, forKey: "cameraMirror") }
     }
 
+    var cameraFormat: String {
+        get { d.string(forKey: "cameraFormat") ?? "16:9" }
+        set { d.set(newValue, forKey: "cameraFormat") }
+    }
+
+    var cameraChrome: Bool {
+        get { d.object(forKey: "cameraChrome") as? Bool ?? true }
+        set { d.set(newValue, forKey: "cameraChrome") }
+    }
+
     var cameraFrame: CGRect? {
         get { d.string(forKey: "cameraFrame").flatMap(FrameGeometry.decode) }
         set { d.set(newValue.map(FrameGeometry.encode), forKey: "cameraFrame") }
