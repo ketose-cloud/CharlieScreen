@@ -25,6 +25,14 @@ Alternativ ohne Bauen: **Releases › Test build** öffnen, die `.zip` laden, `C
 
 ## Bedienung
 
+**Mini-Fenster** (öffnet sich beim Start, sonst Dock-Symbol oder Menüleiste › Fenster zeigen):
+- Format, Qualität, Ton, Mauszeiger, Raster und Speicherort einstellen.
+- **Rahmen setzen & aufnehmen** drücken. Das Fenster verschwindet, und der Rahmen erscheint.
+- Nach dem Stopp kommt das Fenster mit der fertigen Aufnahme zurück. Dort gibt es Abspielen, Im Finder und AirDrop.
+- **Bericht für Claude** packt alles, was du in den letzten 24 Stunden gemacht hast, in eine Datei und zeigt sie im Finder. Die Datei mitschicken. Darin stehen Klicks, Rahmen-Bewegungen, Einstellungen, Aufnahme-Statistik und die Nachmessung jeder Datei (Codec, fps, Dauer von Bild und Ton).
+
+**Rahmen:**
+- **⌘ gedrückt halten:** Klicks gehen durch den Rahmen und das Overlay auf die Fenster darunter, z. B. um das Webcam-Fenster zu verschieben. Der Rahmen ist dann gelb gestrichelt. Loslassen, und der Rahmen ist wieder dran.
 - **⌥⌘R** (oder Klick auf das Kreis-Symbol oben rechts) zeigt den Rahmen. Nochmal **⌥⌘R** stoppt die Aufnahme.
 - Rahmen **ziehen** = verschieben. **Ecken, Kanten oder Scrollen** = Größe ändern, das Format bleibt dabei fest.
 - **Neben den Rahmen klicken** setzt den Rahmen dorthin. **Neben dem Rahmen ziehen** zieht einen neuen auf.
@@ -40,7 +48,7 @@ Die Leiste unter dem Rahmen zeigt, ob der Ausschnitt **scharf** ist, also genug 
 
 **Menü** (Kreis-Symbol): Format, Auflösung (1080p, 1440p, 4K), Bildrate (60/30), Ton vom Mac, Mauszeiger, Raster und Speicherort. Als Speicherort gehen iCloud › clip transfer, Filme, Downloads oder Schreibtisch. Für die letzte Aufnahme gibt es Abspielen, Im Finder zeigen und **Per AirDrop senden**.
 
-Bei Problemen: Menü › **Log im Finder zeigen**. Diese eine Datei (`~/Library/Logs/CharlieScreen.log`) mitschicken.
+Bei Problemen oder Feedback: **Bericht für Claude** im Fenster drücken und die Datei mitschicken. Die Logs liegen in `~/Library/Logs/CharlieScreen/`, eine `.jsonl`-Datei pro Sitzung; die Berichte liegen im Unterordner `Berichte`.
 
 ## Technik
 

@@ -45,6 +45,20 @@ scripts/                                 make-app.sh, install-macos.command, Inf
 3. Bei jeder Version `VERSION` hochzählen (Info.plist bekommt sie beim Bauen).
 4. Nach Änderungen an `CharlieCore`: Tests laufen lassen. Nach Änderungen an der App: Push, dann prüfen, ob `test-build` neu ist.
 
+## Feedback lesen
+Der Nutzer schickt `CharlieScreen-Bericht-*.md` (Knopf „Bericht für Claude“). Inhalt: System und Bildschirme, Einstellungen, alle
+JSONL-Ereignisse der letzten 24 h. Die Feldnamen stehen im Kopfkommentar von `Sources/CharlieScreen/Log.swift`. Wichtig für Qualität:
+`aufnahme/stat` (übersprungene Bilder), `aufnahme/stopp` (fpsSchnitt), `pruefung` (bildMinusTon = A/V-Längenunterschied,
+Farb-Tags, Datenrate).
+
+## Verlauf
+- **0.1.0** – Menüleisten-Recorder, vier Formate, Drittel-Raster, HEVC, iCloud › clip transfer.
+- **0.2.0** – Feedback 13.12.: Mini-Fenster (SwiftUI, `ControlPanel.swift` + `AppModel.swift`), Log und Bericht wie WaterLevel und
+  Reelation. Rahmen in der Mitte nicht greifbar: Das Innere war Alpha 0, deshalb gingen Klicks an das Fenster darunter. Jetzt ist
+  `ignoresMouseEvents = false` ausdrücklich gesetzt und das Innere mit Alpha 0,01 gefüllt. Der Nutzer mochte aber, dass er darunter
+  das Webcam-Fenster verschieben konnte, deshalb gilt: **⌘ halten = durchklicken** (Timer fragt `NSEvent.modifierFlags` ab, ohne
+  Bedienungshilfen).
+
 ## Design-Entscheidungen
 - **Eigene schlanke App statt BetterCapture-Fork:** Der Nutzer braucht nur Bereich + Format + Systemton. BetterCapture braucht Xcode
   (.xcodeproj), wir bauen mit den Command Line Tools. Übernommen wurden nur Ideen (MIT): `sourceRect`, Encoder-Keys, Frame-Status.
