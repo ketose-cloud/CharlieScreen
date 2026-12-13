@@ -9,15 +9,19 @@ final class RecordingHUD {
     private let pillView: PillView
 
     init(globalRect: CGRect, screenFrame: CGRect, onStop: @escaping () -> Void) {
-        border = RecordingHUD.makePanel(frame: globalRect.insetBy(dx: -4, dy: -4))
-        border.ignoresMouseEvents = true
-        border.contentView = BorderView(frame: CGRect(origin: .zero, size: border.frame.size))
+        let borderPanel = RecordingHUD.makePanel(frame: globalRect.insetBy(dx: -4, dy: -4))
+        borderPanel.ignoresMouseEvents = true
+        borderPanel.contentView = BorderView(frame: CGRect(origin: .zero, size: borderPanel.frame.size))
 
         let size = CGSize(width: 168, height: 36)
-        pillView = PillView(frame: CGRect(origin: .zero, size: size))
-        pillView.onStop = onStop
-        pill = RecordingHUD.makePanel(frame: RecordingHUD.pillFrame(size: size, around: globalRect, in: screenFrame))
-        pill.contentView = pillView
+        let stopView = PillView(frame: CGRect(origin: .zero, size: size))
+        stopView.onStop = onStop
+        let pillPanel = RecordingHUD.makePanel(frame: RecordingHUD.pillFrame(size: size, around: globalRect, in: screenFrame))
+        pillPanel.contentView = stopView
+
+        border = borderPanel
+        pill = pillPanel
+        pillView = stopView
     }
 
     private static func makePanel(frame: CGRect) -> NSPanel {

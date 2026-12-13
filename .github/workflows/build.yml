@@ -30,11 +30,31 @@ jobs:
           swift --version
           sw_vers
 
+      # Compiler-Fehler zusätzlich als Annotationen ausgeben: die sind auch ohne Zugriff auf die Logs lesbar
+      # (gh api repos/<repo>/check-runs/<id>/annotations)
       - name: Tests (Formate, Geometrie)
-        run: swift test
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee test.log || {
+            grep -E ':[0-9]+:[0-9]+: error:' test.log | sort -u | head -40 | while IFS= read -r line; do
+              f=$(echo "$line" | cut -d: -f1); l=$(echo "$line" | cut -d: -f2); m=$(echo "$line" | cut -d: -f4- | sed 's/^ error: //')
+              echo "::error file=${f#$GITHUB_WORKSPACE/},line=$l::$m"
+            done
+            grep -E 'error:|failed' test.log | grep -v ':[0-9]+:[0-9]+: error:' | sort -u | head -20 | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
 
       - name: App bauen (Universal)
-        run: scripts/make-app.sh dist universal
+        run: |
+          set -o pipefail
+          scripts/make-app.sh dist universal 2>&1 | tee build.log || {
+            grep -E ':[0-9]+:[0-9]+: error:' build.log | sort -u | head -40 | while IFS= read -r line; do
+              f=$(echo "$line" | cut -d: -f1); l=$(echo "$line" | cut -d: -f2); m=$(echo "$line" | cut -d: -f4- | sed 's/^ error: //')
+              echo "::error file=${f#$GITHUB_WORKSPACE/},line=$l::$m"
+            done
+            tail -15 build.log | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
 
       - name: Prüfen
         run: |

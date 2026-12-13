@@ -63,7 +63,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private var failed = false
 
     /// Wird aufgerufen, wenn die Aufnahme von selbst abbricht (Bildschirm weg, Systemdialog „Stoppen“ …).
-    var onUnexpectedStop: ((Error) -> Void)?
+    var onUnexpectedStop: (@Sendable (Error) -> Void)?
 
     // MARK: - Start
 

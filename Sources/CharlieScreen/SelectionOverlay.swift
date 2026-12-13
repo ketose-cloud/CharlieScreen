@@ -360,7 +360,7 @@ final class OverlayView: NSView {
             let target = CGRect(x: p.x - off.dx, y: p.y - off.dy, width: rect.width, height: rect.height)
             setRect(FrameGeometry.clamped(target, aspect: a, in: bounds))
         case .draw(let anchor, let moved):
-            if moved || hypot(p.x - anchor.x, p.y - anchor.y) > 4 {
+            if moved || abs(p.x - anchor.x) + abs(p.y - anchor.y) > 5 {
                 setRect(FrameGeometry.spanned(from: anchor, to: p, aspect: a, in: bounds))
                 drag = .draw(anchor: anchor, moved: true)
             }
