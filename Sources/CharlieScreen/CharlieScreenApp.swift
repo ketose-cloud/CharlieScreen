@@ -7,7 +7,7 @@ enum CharlieScreenApp {
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
-        app.setActivationPolicy(.accessory)   // nur Menüleiste, kein Dock-Symbol
+        app.setActivationPolicy(.regular)   // Mini-Fenster + Dock-Symbol, zusätzlich Symbol in der Menüleiste
         withExtendedLifetime(delegate) {
             app.run()
         }

@@ -1,7 +1,10 @@
 import AppKit
 import CharlieCore
+import SwiftUI
 
-/// Menüleisten-App: Symbol oben rechts, ⌥⌘R startet/stoppt.
+/// Mini-Fenster + Symbol in der Menüleiste. ⌥⌘R startet/stoppt.
+/// Ablauf: Fenster → „Rahmen setzen & aufnehmen“ → Fenster verschwindet, Rahmen erscheint → Enter → Aufnahme
+/// (Stopp in der Menüleiste, am roten Knopf oder ⌥⌘R) → Fenster kommt mit der fertigen Aufnahme zurück.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum State {
@@ -12,37 +15,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case stopping
     }
 
-    private var state: State = .idle
+    private var state: State = .idle {
+        didSet { model.phase = phase(of: state) }
+    }
+    private let model = AppModel()
     private var statusItem: NSStatusItem!
+    private var window: NSWindow!
     private var hotKey: HotKey?
     private var timer: Timer?
-    private let settings = Settings.shared
-
-    static var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
-    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        Log.write("CharlieScreen \(AppDelegate.version) gestartet (macOS \(ProcessInfo.processInfo.operatingSystemVersionString))")
+        Log.event("start", AppInfo.system().merging(["einstellungen": model.settingsSnapshot]) { a, _ in a })
+        model.onRecord = { [weak self] in self?.startSelection(source: "fenster") }
+        model.onStop = { [weak self] in self?.stopRecording(source: "fenster") }
+
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
         updateStatusButton()
 
+        buildMainMenu()
+        buildWindow()
+        showWindow(reason: "start")
+
         hotKey = HotKey { [weak self] in
-            Task { @MainActor in self?.toggle() }
+            Task { @MainActor in self?.toggle(source: "tastenkürzel") }
         }
 
-        // Erster Start: einmal nach der Bildschirmaufnahme-Erlaubnis fragen
         if !CGPreflightScreenCaptureAccess() {
+            Log.event("notiz", ["text": "Keine Bildschirmaufnahme-Erlaubnis – frage macOS"])
             CGRequestScreenCaptureAccess()
         }
     }
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Klick aufs Dock-Symbol: Fenster wieder zeigen.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if case .idle = state { showWindow(reason: "dock") }
+        return true
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        Log.event("ende", [:])
         if case .recording(let rec, _, _, _) = state {
-            // Beenden während der Aufnahme: Datei trotzdem fertig schreiben (kurz blockieren)
+            // Beenden während der Aufnahme: Datei trotzdem fertig schreiben (kurz warten)
             let sem = DispatchSemaphore(value: 0)
             Task.detached {
                 _ = try? await rec.stop()
@@ -52,28 +70,99 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func phase(of s: State) -> AppModel.Phase {
+        switch s {
+        case .idle: return .idle
+        case .selecting: return .selecting
+        case .starting: return .starting
+        case .recording: return .recording
+        case .stopping: return .saving
+        }
+    }
+
+    // MARK: - Fenster
+
+    /// Minimales App-Menü (⌘Q, ⌘W, ⌘M), weil die App jetzt ein normales Fenster hat.
+    private func buildMainMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        main.addItem(appItem)
+        let appMenu = NSMenu()
+        add(appMenu, "Rahmen setzen und aufnehmen (⌥⌘R)", #selector(menuStart))
+        add(appMenu, "Bericht für Claude erstellen", #selector(writeReport))
+        appMenu.addItem(.separator())
+        add(appMenu, "CharlieScreen beenden", #selector(quit), key: "q", modifiers: [.command])
+        appItem.submenu = appMenu
+
+        let windowItem = NSMenuItem()
+        main.addItem(windowItem)
+        let windowMenu = NSMenu(title: "Fenster")
+        windowMenu.addItem(NSMenuItem(title: "Schließen", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        windowMenu.addItem(NSMenuItem(title: "Im Dock ablegen", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
+        add(windowMenu, "CharlieScreen-Fenster zeigen", #selector(menuShowWindow), key: "0", modifiers: [.command])
+        windowItem.submenu = windowMenu
+        NSApp.mainMenu = main
+        NSApp.windowsMenu = windowMenu
+    }
+
+    private func buildWindow() {
+        let hosting = NSHostingView(rootView: ControlPanelView(model: model))
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 560),
+                         styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        w.title = "CharlieScreen"
+        w.titlebarAppearsTransparent = true
+        w.appearance = NSAppearance(named: .darkAqua)
+        w.backgroundColor = Theme.background
+        w.isMovableByWindowBackground = true
+        w.isReleasedWhenClosed = false
+        w.contentView = hosting
+        w.setContentSize(hosting.fittingSize)
+        if !w.setFrameUsingName("CharlieScreenFenster") { w.center() }
+        w.setFrameAutosaveName("CharlieScreenFenster")
+        window = w
+    }
+
+    private func showWindow(reason: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        Log.event("fenster", ["aktion": "gezeigt", "grund": reason])
+    }
+
+    private func hideWindow(reason: String) {
+        guard window.isVisible else { return }
+        window.orderOut(nil)
+        Log.event("fenster", ["aktion": "versteckt", "grund": reason])
+    }
+
     // MARK: - Ablauf
 
-    @objc func toggle() {
+    private func toggle(source: String) {
         switch state {
-        case .idle: startSelection()
-        case .recording: stopRecording()
-        case .selecting(let c): c.cancel()
+        case .idle: startSelection(source: source)
+        case .recording: stopRecording(source: source)
+        case .selecting(let c): c.cancel(reason: source)
         case .starting, .stopping: break
         }
     }
 
-    @objc private func startSelection() {
+    private func startSelection(source: String) {
         guard case .idle = state else { return }
+        Log.event("knopf", ["name": "rahmen-setzen", "quelle": source])
         guard CGPreflightScreenCaptureAccess() else {
+            Log.event("fehler", ["wo": "start", "text": "Keine Bildschirmaufnahme-Erlaubnis"])
             showPermissionHelp()
             return
         }
-        let controller = SelectionController(format: settings.format, onConfirm: { [weak self] sel in
+        hideWindow(reason: "rahmen")
+        let controller = SelectionController(format: model.format, onConfirm: { [weak self] sel in
             self?.startRecording(sel)
         }, onCancel: { [weak self] in
-            self?.state = .idle
-            self?.updateStatusButton()
+            guard let self else { return }
+            self.state = .idle
+            self.updateStatusButton()
+            self.showWindow(reason: "abgebrochen")
+        }, onFormat: { [weak self] f in
+            self?.model.set(from: "overlay") { $0.format = f }
         })
         state = .selecting(controller)
         updateStatusButton()
@@ -83,36 +172,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func startRecording(_ sel: Selection) {
         state = .starting
         updateStatusButton()
-        let output = sel.format.outputSize(settings.resolution)
+        let output = sel.format.outputSize(model.resolution)
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("CharlieScreen-\(UUID().uuidString.prefix(8)).mp4")
         let req = RecordingRequest(displayID: sel.displayID, sourceRect: sel.sourceRect, output: output,
-                                   fps: settings.fps, showsCursor: settings.showsCursor,
-                                   capturesAudio: settings.capturesAudio, fileURL: tmp)
+                                   fps: model.fps, showsCursor: model.showsCursor,
+                                   capturesAudio: model.capturesAudio, fileURL: tmp)
+        let native = FrameGeometry.nativePixels(sel.rect, scale: sel.scale)
         let recorder = Recorder()
         recorder.onUnexpectedStop = { [weak self] error in
             Task { @MainActor in
                 guard let self, case .recording = self.state else { return }
-                Log.write("Unerwarteter Stopp: \(error)")
-                self.stopRecording()
+                Log.error("aufnahme-abgebrochen", error)
+                self.stopRecording(source: "system")
             }
         }
         Task { @MainActor in
             // dem Overlay einen Moment geben, ganz zu verschwinden
             try? await Task.sleep(nanoseconds: 150_000_000)
             do {
-                try await recorder.start(req)
+                try await recorder.start(req, context: [
+                    "bildschirm": sel.screenName, "format": sel.format.rawValue,
+                    "rahmenPunkte": Log.rect(sel.rect), "bildschirmPixel": native.description,
+                    "scharf": FrameGeometry.isSharp(native: native, output: output),
+                ])
                 let hud = RecordingHUD(globalRect: sel.globalRect, screenFrame: sel.screenFrame) { [weak self] in
-                    self?.stopRecording()
+                    self?.stopRecording(source: "stopp-knopf")
                 }
                 hud.show()
                 self.state = .recording(recorder, hud, Date(), sel)
+                self.model.elapsed = 0
                 self.startTimer()
                 self.updateStatusButton()
             } catch {
-                Log.write("Start fehlgeschlagen: \(error)")
+                Log.error("start", error)
                 self.state = .idle
                 self.updateStatusButton()
+                self.showWindow(reason: "startfehler")
                 if let e = error as? RecorderError, case .noPermission = e {
                     self.showPermissionHelp()
                 } else {
@@ -122,8 +218,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func stopRecording() {
+    private func stopRecording(source: String) {
         guard case .recording(let recorder, let hud, _, let sel) = state else { return }
+        Log.event("knopf", ["name": "stopp", "quelle": source])
         state = .stopping
         hud.close()
         stopTimer()
@@ -132,24 +229,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             do {
                 let result = try await recorder.stop()
                 let final = try self.moveToDestination(result.url, format: sel.format)
-                self.settings.lastRecording = final
-                Log.write("GESPEICHERT \(final.path) (\(String(format: "%.1f", result.seconds)) s)")
+                Settings.shared.lastRecording = final
+                let bytes = (try? FileManager.default.attributesOfItem(atPath: final.path)[.size] as? Int) ?? 0
+                Log.event("gespeichert", ["datei": final.path, "bytes": bytes, "sekunden": result.seconds])
+                let out = sel.format.outputSize(self.model.resolution)
+                self.model.setLast(final, seconds: result.seconds, size: "\(sel.format.rawValue) · \(out)")
                 NSSound(named: "Glass")?.play()
-                if self.settings.revealAfterRecording {
+                if self.model.revealAfterRecording {
                     NSWorkspace.shared.activateFileViewerSelecting([final])
                 }
+                // Datei nachmessen (läuft im Hintergrund, nur fürs Log)
+                Task.detached { await RecordingCheck.logCheck(of: final) }
             } catch {
-                Log.write("Stopp fehlgeschlagen: \(error)")
+                Log.error("stopp", error)
                 self.showError("Die Aufnahme konnte nicht gespeichert werden.", error)
             }
             self.state = .idle
             self.updateStatusButton()
+            self.showWindow(reason: "aufnahme-fertig")
         }
     }
 
     /// Fertige Datei aus dem Zwischenordner an ihren Platz (iCloud-Ordner erst, wenn sie komplett ist).
     private func moveToDestination(_ tmp: URL, format: AspectFormat) throws -> URL {
-        let folder = settings.saveLocation.ensuredFolder()
+        let folder = model.saveLocation.ensuredFolder()
         let f = DateFormatter()
         f.locale = Locale(identifier: "de_DE")
         f.dateFormat = "yyyy-MM-dd HH.mm.ss"
@@ -164,7 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return target
     }
 
-    // MARK: - Zeit in der Menüleiste
+    // MARK: - Zeit
 
     private func startTimer() {
         timer?.invalidate()
@@ -180,6 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard case .recording(_, let hud, let start, _) = state else { return }
         let elapsed = Date().timeIntervalSince(start)
         hud.update(elapsed: elapsed)
+        model.elapsed = elapsed
         updateStatusButton(elapsed: elapsed)
     }
 
@@ -203,16 +307,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         button.imagePosition = .imageLeading
     }
 
-    // MARK: - Menü
+    // MARK: - Menü (Menüleiste)
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        Log.event("knopf", ["name": "menü-geöffnet"])
 
         switch state {
         case .recording:
-            add(menu, "Aufnahme stoppen", #selector(stopRecording), key: "r")
+            add(menu, "Aufnahme stoppen", #selector(menuStop), key: "r")
         case .idle:
-            add(menu, "Ausschnitt wählen und aufnehmen …", #selector(startSelection), key: "r")
+            add(menu, "Rahmen setzen und aufnehmen …", #selector(menuStart), key: "r")
+            add(menu, "Fenster zeigen", #selector(menuShowWindow))
         default:
             add(menu, "Bitte warten …", nil)
         }
@@ -222,56 +328,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for f in AspectFormat.allCases {
             let item = add(formatMenu, f.label, #selector(pickFormat(_:)))
             item.representedObject = f.rawValue
-            item.state = f == settings.format ? .on : .off
+            item.state = f == model.format ? .on : .off
         }
-        submenu(menu, "Format: \(settings.format.label)", formatMenu)
+        submenu(menu, "Format: \(model.format.label)", formatMenu)
 
         let resMenu = NSMenu()
         for r in OutputResolution.allCases {
-            let size = settings.format.outputSize(r)
-            let item = add(resMenu, "\(r.label) – \(size)", #selector(pickResolution(_:)))
+            let item = add(resMenu, "\(r.label) – \(model.format.outputSize(r))", #selector(pickResolution(_:)))
             item.representedObject = r.rawValue
-            item.state = r == settings.resolution ? .on : .off
+            item.state = r == model.resolution ? .on : .off
         }
-        submenu(menu, "Auflösung: \(settings.format.outputSize(settings.resolution))", resMenu)
+        submenu(menu, "Auflösung: \(model.format.outputSize(model.resolution))", resMenu)
 
-        let fpsMenu = NSMenu()
-        for fps in [60, 30] {
-            let item = add(fpsMenu, "\(fps) Bilder/s", #selector(pickFPS(_:)))
-            item.tag = fps
-            item.state = fps == settings.fps ? .on : .off
-        }
-        submenu(menu, "Bildrate: \(settings.fps) fps", fpsMenu)
-
-        addToggle(menu, "Ton vom Mac aufnehmen", settings.capturesAudio, #selector(toggleAudio))
-        addToggle(menu, "Mauszeiger aufnehmen", settings.showsCursor, #selector(toggleCursor))
-        addToggle(menu, "Drittel-Raster zeigen", settings.showsGrid, #selector(toggleGrid))
+        addToggle(menu, "Ton vom Mac aufnehmen", model.capturesAudio, #selector(toggleAudio))
         menu.addItem(.separator())
 
-        let saveMenu = NSMenu()
-        for loc in SaveLocation.allCases {
-            let item = add(saveMenu, loc.label, #selector(pickSaveLocation(_:)))
-            item.representedObject = loc.rawValue
-            item.state = loc == settings.saveLocation ? .on : .off
-        }
-        saveMenu.addItem(.separator())
-        add(saveMenu, "Ordner öffnen", #selector(openSaveFolder))
-        submenu(menu, "Speichern in: \(settings.saveLocation.label)", saveMenu)
-        addToggle(menu, "Nach der Aufnahme im Finder zeigen", settings.revealAfterRecording, #selector(toggleReveal))
-
-        if let last = settings.lastRecording, FileManager.default.fileExists(atPath: last.path) {
-            menu.addItem(.separator())
-            let header = NSMenuItem(title: "Letzte: \(last.lastPathComponent)", action: nil, keyEquivalent: "")
+        if let last = model.last {
+            let header = NSMenuItem(title: "Letzte: \(last.url.lastPathComponent)", action: nil, keyEquivalent: "")
             header.isEnabled = false
             menu.addItem(header)
             add(menu, "Abspielen", #selector(playLast))
             add(menu, "Im Finder zeigen", #selector(revealLast))
             add(menu, "Per AirDrop senden …", #selector(airDropLast))
+            menu.addItem(.separator())
         }
 
-        menu.addItem(.separator())
-        add(menu, "Log im Finder zeigen", #selector(revealLog))
-        let about = NSMenuItem(title: "CharlieScreen \(AppDelegate.version) · ⌥⌘R startet/stoppt", action: nil, keyEquivalent: "")
+        add(menu, "Bericht für Claude erstellen", #selector(writeReport))
+        let about = NSMenuItem(title: "CharlieScreen \(AppInfo.version) · ⌥⌘R startet/stoppt", action: nil, keyEquivalent: "")
         about.isEnabled = false
         menu.addItem(about)
         add(menu, "Beenden", #selector(quit), key: "q", modifiers: [.command])
@@ -293,58 +376,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item)
     }
 
-    /// Einstellungen gelten ab der nächsten Aufnahme.
     private func addToggle(_ menu: NSMenu, _ title: String, _ on: Bool, _ action: Selector) {
         let item = add(menu, title, action)
         item.state = on ? .on : .off
     }
 
+    @objc private func menuStart() { startSelection(source: "menü") }
+    @objc private func menuStop() { stopRecording(source: "menü") }
+    @objc private func menuShowWindow() { showWindow(reason: "menü") }
+
     @objc private func pickFormat(_ sender: NSMenuItem) {
-        if let raw = sender.representedObject as? String, let f = AspectFormat(rawValue: raw) { settings.format = f }
+        guard let raw = sender.representedObject as? String, let f = AspectFormat(rawValue: raw) else { return }
+        model.set(from: "menü") { $0.format = f }
     }
 
     @objc private func pickResolution(_ sender: NSMenuItem) {
-        if let raw = sender.representedObject as? String, let r = OutputResolution(rawValue: raw) { settings.resolution = r }
+        guard let raw = sender.representedObject as? String, let r = OutputResolution(rawValue: raw) else { return }
+        model.set(from: "menü") { $0.resolution = r }
     }
 
-    @objc private func pickFPS(_ sender: NSMenuItem) { settings.fps = sender.tag }
-    @objc private func toggleAudio() { settings.capturesAudio.toggle() }
-    @objc private func toggleCursor() { settings.showsCursor.toggle() }
-    @objc private func toggleGrid() { settings.showsGrid.toggle() }
-    @objc private func toggleReveal() { settings.revealAfterRecording.toggle() }
-
-    @objc private func pickSaveLocation(_ sender: NSMenuItem) {
-        if let raw = sender.representedObject as? String, let l = SaveLocation(rawValue: raw) { settings.saveLocation = l }
-    }
-
-    @objc private func openSaveFolder() {
-        NSWorkspace.shared.open(settings.saveLocation.ensuredFolder())
-    }
-
-    @objc private func playLast() {
-        if let url = settings.lastRecording { NSWorkspace.shared.open(url) }
-    }
-
-    @objc private func revealLast() {
-        if let url = settings.lastRecording { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-    }
-
-    @objc private func airDropLast() {
-        guard let url = settings.lastRecording, let service = NSSharingService(named: .sendViaAirDrop) else { return }
-        NSApp.activate(ignoringOtherApps: true)
-        if service.canPerform(withItems: [url]) {
-            service.perform(withItems: [url])
-        } else {
-            showError("AirDrop ist gerade nicht verfügbar (WLAN/Bluetooth an?).", nil)
-        }
-    }
-
-    @objc private func revealLog() {
-        Log.write("Log angezeigt")
-        NSWorkspace.shared.activateFileViewerSelecting([Log.url])
-    }
+    @objc private func toggleAudio() { model.set(from: "menü") { $0.capturesAudio.toggle() } }
+    @objc private func playLast() { model.playLast() }
+    @objc private func revealLast() { model.revealLast() }
+    @objc private func airDropLast() { model.airDropLast() }
+    @objc private func writeReport() { model.writeReport() }
 
     @objc private func quit() {
+        Log.event("knopf", ["name": "beenden"])
         NSApp.terminate(nil)
     }
 
@@ -370,7 +428,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = title
-        alert.informativeText = (error?.localizedDescription ?? "") + "\n\nDetails stehen im Log (Menü › Log im Finder zeigen)."
+        alert.informativeText = (error?.localizedDescription ?? "")
+            + "\n\nIm Fenster „Bericht für Claude“ drücken und die Datei mitschicken."
         alert.runModal()
     }
 }

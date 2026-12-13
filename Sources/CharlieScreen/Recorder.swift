@@ -61,18 +61,20 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private var repeatedFrames = 0
     private var skippedFrames = 0
     private var failed = false
+    private var audioBuffers = 0
+    private var lastStat: CMTime = .invalid
 
     /// Wird aufgerufen, wenn die Aufnahme von selbst abbricht (Bildschirm weg, Systemdialog „Stoppen“ …).
     var onUnexpectedStop: (@Sendable (Error) -> Void)?
 
     // MARK: - Start
 
-    func start(_ req: RecordingRequest) async throws {
+    func start(_ req: RecordingRequest, context: [String: Any] = [:]) async throws {
         let content: SCShareableContent
         do {
             content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         } catch {
-            Log.write("SCShareableContent: \(error)")
+            Log.error("SCShareableContent", error)
             throw RecorderError.noPermission
         }
         guard let display = content.displays.first(where: { $0.displayID == req.displayID }) else {
@@ -147,7 +149,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
                 writer.add(a)
                 audioInput = a
             } else {
-                Log.write("Audio-Spur wird nicht angenommen – Aufnahme ohne Ton")
+                Log.event("fehler", ["wo": "audio-spur", "text": "Audio-Spur wird nicht angenommen – Aufnahme ohne Ton"])
             }
         }
         guard writer.startWriting() else {
@@ -166,6 +168,8 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             self.frames = 0
             self.repeatedFrames = 0
             self.skippedFrames = 0
+            self.audioBuffers = 0
+            self.lastStat = .invalid
             self.failed = false
         }
 
@@ -181,8 +185,13 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             throw error
         }
         self.stream = stream
-        Log.write("START display=\(req.displayID) source=\(req.sourceRect) out=\(req.output) \(req.fps)fps "
-                  + "hevc \(bitrate / 1_000_000) Mbit/s audio=\(audioInput != nil) cursor=\(req.showsCursor) → \(req.fileURL.lastPathComponent)")
+        var fields: [String: Any] = [
+            "aktion": "start", "displayID": Int(req.displayID), "sourceRect": Log.rect(req.sourceRect),
+            "ausgabe": req.output.description, "fps": req.fps, "codec": "hevc", "mbit": Double(bitrate) / 1_000_000,
+            "ton": audioInput != nil, "mauszeiger": req.showsCursor, "temp": req.fileURL.lastPathComponent,
+        ]
+        for (k, v) in context { fields[k] = v }
+        Log.event("aufnahme", fields)
     }
 
     // MARK: - Bilder und Ton
@@ -233,11 +242,19 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             skippedFrames += 1
             return
         }
+        if frames == 0 { logFirstFrame(pb) }
         if adaptor.append(pb, withPresentationTime: time) {
             lastVideoTime = time
             lastPixelBuffer = pb
             frames += 1
             if repeated { repeatedFrames += 1 }
+            if !lastStat.isValid { lastStat = time }
+            if CMTimeSubtract(time, lastStat).seconds >= 10 {
+                lastStat = time
+                Log.event("aufnahme", ["aktion": "stat", "sekunden": CMTimeSubtract(time, sessionStart).seconds,
+                                       "bilder": frames, "standbild": repeatedFrames, "uebersprungen": skippedFrames,
+                                       "tonpuffer": audioBuffers])
+            }
         } else {
             reportFailureIfNeeded()
         }
@@ -247,7 +264,9 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         guard sessionStart.isValid, let audioInput, audioInput.isReadyForMoreMediaData else { return }
         // Ton vor dem ersten Bild weglassen, sonst beginnt das Video mit Schwarz
         guard CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sb), sessionStart) >= 0 else { return }
-        if !audioInput.append(sb) {
+        if audioInput.append(sb) {
+            audioBuffers += 1
+        } else {
             reportFailureIfNeeded()
         }
     }
@@ -256,12 +275,12 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         guard let writer, writer.status == .failed, !failed else { return }
         failed = true
         let err = writer.error ?? RecorderError.writer("unbekannt")
-        Log.write("SCHREIBFEHLER: \(err)")
+        Log.error("schreiben", err)
         onUnexpectedStop?(err)
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        Log.write("Aufnahme vom System beendet: \(error)")
+        Log.error("vom-system-beendet", error)
         onUnexpectedStop?(error)
     }
 
@@ -269,7 +288,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
 
     func stop() async throws -> RecordingResult {
         if let stream {
-            do { try await stream.stopCapture() } catch { Log.write("stopCapture: \(error)") }
+            do { try await stream.stopCapture() } catch { Log.error("stopCapture", error) }
         }
         stream = nil
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<RecordingResult, Error>) in
@@ -300,7 +319,9 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
                 writer.endSession(atSourceTime: endTime)
                 let frames = self.frames
                 let seconds = CMTimeSubtract(endTime, self.sessionStart).seconds
-                Log.write("STOP \(frames) Bilder (\(self.repeatedFrames) Standbild, \(self.skippedFrames) übersprungen), \(String(format: "%.1f", seconds)) s")
+                Log.event("aufnahme", ["aktion": "stopp", "bilder": frames, "standbild": self.repeatedFrames,
+                                       "uebersprungen": self.skippedFrames, "tonpuffer": self.audioBuffers,
+                                       "sekunden": seconds, "fpsSchnitt": seconds > 0 ? Double(frames) / seconds : 0])
                 writer.finishWriting {
                     if writer.status == .completed {
                         cont.resume(returning: RecordingResult(url: url, frames: frames, seconds: seconds))
@@ -311,6 +332,12 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
                 }
             }
         }
+    }
+
+    private func logFirstFrame(_ pb: CVPixelBuffer) {
+        let fmt = CVPixelBufferGetPixelFormatType(pb)
+        Log.event("aufnahme", ["aktion": "erstes-bild", "breite": CVPixelBufferGetWidth(pb), "hoehe": CVPixelBufferGetHeight(pb),
+                               "pixelformat": RecordingCheck.fourCC(fmt)])
     }
 
     private func reset() {
