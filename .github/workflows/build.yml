@@ -73,7 +73,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "zip=dist/$zip" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: CharlieScreen-${{ steps.pack.outputs.version }}-macOS
           path: ${{ steps.pack.outputs.zip }}
