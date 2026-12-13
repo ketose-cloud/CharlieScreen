@@ -20,6 +20,10 @@ struct Selection {
 final class OverlayPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    /// Nie unter die Menüleiste schieben lassen (0.7.0: auf dem MacBook mit Notch lag der gezeichnete Rahmen sonst
+    /// um die Menüleistenhöhe neben dem, was aufgenommen wurde).
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
 /// Zeigt auf jedem Bildschirm ein abgedunkeltes Overlay. Auf einem davon liegt der Rahmen mit Drittel-Raster.
@@ -61,6 +65,10 @@ final class SelectionController {
             let panel = OverlayPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
                                      backing: .buffered, defer: false)
             panel.setFrame(screen.frame, display: false)
+            if panel.frame != screen.frame {
+                Log.event("overlay", ["aktion": "fenster-verschoben", "fenster": Log.rect(panel.frame), "bildschirm": Log.rect(screen.frame)])
+                panel.setFrame(screen.frame, display: false)
+            }
             panel.level = .screenSaver
             panel.isOpaque = false
             panel.backgroundColor = .clear
@@ -211,11 +219,21 @@ final class SelectionController {
         view.flushGestures()
         remember(view)
         Settings.shared.lastDisplayID = view.screen.displayID
+        // Den Rahmen über die echte Fensterlage in Bildschirm-Koordinaten umrechnen – nicht annehmen, dass das
+        // Overlay-Fenster genau auf dem Bildschirm liegt. So ist aufgenommen, was gezeichnet war.
+        let screenFrame = view.screen.frame
+        var rect = view.rect
+        if let win = view.window {
+            let global = win.convertToScreen(view.convert(view.rect, to: nil))
+            rect = global.offsetBy(dx: -screenFrame.minX, dy: -screenFrame.minY)
+        }
         let sel = Selection(displayID: view.screen.displayID, screenName: view.screen.displayName,
-                            screenFrame: view.screen.frame, rect: view.rect,
+                            screenFrame: screenFrame, rect: rect,
                             scale: view.screen.backingScaleFactor, format: format)
         Log.event("overlay", ["aktion": "bestätigt", "via": via, "bildschirm": sel.screenName, "format": format.rawValue,
-                              "rahmen": Log.rect(sel.rect), "sourceRect": Log.rect(sel.sourceRect)])
+                              "rahmen": Log.rect(view.rect), "rahmenAufBildschirm": Log.rect(rect),
+                              "overlayFenster": Log.rect(view.window?.frame ?? .zero), "bildschirmFrame": Log.rect(screenFrame),
+                              "sourceRect": Log.rect(sel.sourceRect)])
         close()
         onConfirm(sel)
     }
@@ -666,7 +684,7 @@ final class OverlayToolbar: NSView {
                                               trackingMode: .selectOne, target: nil, action: nil)
     private let info = NSTextField(labelWithString: "")
     private let hint = NSTextField(labelWithString:
-        "Rahmen ziehen = verschieben · Ecken/Kanten/Scrollen = Größe · daneben klickst du normal · ⌘ halten = auch im Rahmen durchklicken · ⌘Z = zurück · Enter = Aufnehmen · Esc = Abbrechen")
+        "⌘Z zurück · ⌘ halten = durchklicken · Enter = Aufnehmen · Esc = Abbrechen")
 
     init() {
         super.init(frame: .zero)

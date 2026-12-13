@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import CoreImage
 
 struct CameraDevice: Hashable {
     let id: String
@@ -34,12 +35,109 @@ enum CameraFormat: String, CaseIterable {
         }
     }
 
-    /// Die drei Ampel-Punkte: rot = quer (16:9 ↔ 4:3), gelb = 1:1, grün = hoch (4:5 ↔ 9:16).
-    /// Nochmal auf denselben Punkt klicken wechselt innerhalb der Gruppe.
-    static let dotGroups: [[CameraFormat]] = [[.wide, .classic], [.square], [.portrait, .tall]]
+    /// Gelber Punkt: nächstes Format (4:3 zuerst, weil es am meisten genutzt wird).
+    static let cycle: [CameraFormat] = [.classic, .wide, .square, .portrait, .tall]
 
-    static func dotIndex(of f: CameraFormat) -> Int? {
-        dotGroups.firstIndex { $0.contains(f) }
+    var next: CameraFormat {
+        let c = CameraFormat.cycle
+        return c[((c.firstIndex(of: self) ?? 0) + 1) % c.count]
+    }
+}
+
+/// Look des Kamerabilds (grüner Punkt schaltet weiter).
+enum CameraEffect: String, CaseIterable {
+    case neutral, warm, mono, vintage
+
+    var label: String {
+        switch self {
+        case .neutral: return "Neutral"
+        case .warm: return "Warm"
+        case .mono: return "Schwarzweiß"
+        case .vintage: return "Vintage"
+        }
+    }
+
+    var next: CameraEffect {
+        let all = CameraEffect.allCases
+        return all[((all.firstIndex(of: self) ?? 0) + 1) % all.count]
+    }
+
+    func apply(_ img: CIImage) -> CIImage {
+        switch self {
+        case .neutral:
+            return img
+        case .warm:
+            let m = CIFilter(name: "CIColorMatrix")!
+            m.setValue(img, forKey: kCIInputImageKey)
+            m.setValue(CIVector(x: 1.06, y: 0, z: 0, w: 0), forKey: "inputRVector")
+            m.setValue(CIVector(x: 0, y: 1.0, z: 0, w: 0), forKey: "inputGVector")
+            m.setValue(CIVector(x: 0, y: 0, z: 0.88, w: 0), forKey: "inputBVector")
+            let c = CIFilter(name: "CIColorControls")!
+            c.setValue(m.outputImage, forKey: kCIInputImageKey)
+            c.setValue(1.08, forKey: kCIInputSaturationKey)
+            c.setValue(1.04, forKey: kCIInputContrastKey)
+            return c.outputImage ?? img
+        case .mono:
+            let f = CIFilter(name: "CIPhotoEffectNoir")!
+            f.setValue(img, forKey: kCIInputImageKey)
+            return f.outputImage ?? img
+        case .vintage:
+            let f = CIFilter(name: "CIPhotoEffectInstant")!
+            f.setValue(img, forKey: kCIInputImageKey)
+            let v = CIFilter(name: "CIVignette")!
+            v.setValue(f.outputImage, forKey: kCIInputImageKey)
+            v.setValue(0.9, forKey: kCIInputIntensityKey)
+            v.setValue(max(img.extent.width, img.extent.height) * 0.9, forKey: kCIInputRadiusKey)
+            return v.outputImage?.cropped(to: img.extent) ?? img
+        }
+    }
+}
+
+/// Bekommt die Kamerabilder, schneidet sie aufs Format zu, spiegelt, legt den Look drüber und rechnet sie genau auf
+/// die Pixelgröße des Fensters herunter. So ist im Fenster (und damit im Video) exakt das zu sehen, was eingestellt ist.
+final class CameraFrameSink: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var target = CGSize(width: 520, height: 390)
+    private var mirror = true
+    private var effect: CameraEffect = .neutral
+    private let context = CIContext(options: [.cacheIntermediates: false])
+    /// Bekommt jedes fertige Bild (auf der Bild-Warteschlange; der Empfänger springt selbst auf den Hauptthread).
+    var onFrame: (@Sendable (CGImage) -> Void)?
+
+    func update(target: CGSize, mirror: Bool, effect: CameraEffect) {
+        lock.lock()
+        self.target = CGSize(width: max(2, target.width.rounded()), height: max(2, target.height.rounded()))
+        self.mirror = mirror
+        self.effect = effect
+        lock.unlock()
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        lock.lock()
+        let t = target, m = mirror, fx = effect
+        lock.unlock()
+
+        var img = CIImage(cvPixelBuffer: pb)
+        let src = img.extent
+        let aspect = t.width / t.height
+        var crop = src
+        if src.width / src.height > aspect {
+            crop.size.width = src.height * aspect
+            crop.origin.x = src.minX + (src.width - crop.width) / 2
+        } else {
+            crop.size.height = src.width / aspect
+            crop.origin.y = src.minY + (src.height - crop.height) / 2
+        }
+        img = img.cropped(to: crop).transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
+        let scale = t.width / crop.width
+        img = img.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        if m {
+            img = img.transformed(by: CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: -t.width, y: 0))
+        }
+        img = fx.apply(img)
+        guard let cg = context.createCGImage(img, from: CGRect(origin: .zero, size: t)) else { return }
+        onFrame?(cg)
     }
 }
 
@@ -52,6 +150,7 @@ final class CameraController: NSObject {
     /// Aktionen aus Fenster und Rechtsklick-Menü (setzt der AppDelegate, damit Mini-Fenster und Einstellungen gleich bleiben).
     var onPickDevice: ((String) -> Void)?
     var onPickFormat: ((CameraFormat, String) -> Void)?
+    var onPickEffect: ((CameraEffect, String) -> Void)?
     var onToggleMirror: (() -> Void)?
     var onToggleChrome: (() -> Void)?
     var onHide: (() -> Void)?
@@ -62,11 +161,15 @@ final class CameraController: NSObject {
     private let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "charliescreen.kamera")
     private var input: AVCaptureDeviceInput?
+    private let videoOutput = AVCaptureVideoDataOutput()
+    private let sink = CameraFrameSink()
+    private let sinkQueue = DispatchQueue(label: "charliescreen.kamera.bilder", qos: .userInteractive)
     private(set) var deviceID: String?
     private(set) var deviceName = ""
     private(set) var format: CameraFormat = .wide
     private(set) var chrome = true
     private(set) var mirror = true
+    private(set) var effect: CameraEffect = .neutral
 
     static let minWidth: CGFloat = 80
 
@@ -113,6 +216,7 @@ final class CameraController: NSObject {
         var format: CameraFormat
         var mirror: Bool
         var chrome: Bool
+        var effect: CameraEffect
     }
 
     /// Zeigt das Fenster mit diesen Einstellungen. `completion` kommt nach der Erlaubnis-Frage nochmal.
@@ -150,9 +254,11 @@ final class CameraController: NSObject {
         format = o.format
         chrome = o.chrome
         mirror = o.mirror
+        effect = o.effect
         ensurePanel()
-        cameraView?.apply(mirror: mirror, chrome: chrome, title: deviceName, format: format)
+        cameraView?.apply(chrome: chrome, title: deviceName, format: format)
         if layoutChanged || !wasVisible { fitPanel() }
+        updateSink()
         panel?.orderFrontRegardless()
         let session = self.session
         sessionQueue.async {
@@ -160,6 +266,7 @@ final class CameraController: NSObject {
         }
         if !wasVisible {
             Log.event("kamera", ["aktion": "an", "geraet": deviceName, "format": format.rawValue, "spiegeln": mirror,
+                                 "look": effect.rawValue,
                                  "rahmen": chrome, "fenster": Log.rect(panel?.frame ?? .zero)])
         }
         completion(.shown)
@@ -189,6 +296,12 @@ final class CameraController: NSObject {
             Log.error("kamera-eingang", error)
         }
         if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
+        if !session.outputs.contains(videoOutput) {
+            videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+            videoOutput.alwaysDiscardsLateVideoFrames = true
+            videoOutput.setSampleBufferDelegate(sink, queue: sinkQueue)
+            if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
+        }
         session.commitConfiguration()
         deviceID = device.uniqueID
         deviceName = device.localizedName
@@ -214,10 +327,23 @@ final class CameraController: NSObject {
         p.acceptsMouseMovedEvents = true
         p.sharingType = .readOnly            // muss in der Aufnahme sichtbar sein
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        let view = CameraView(frame: CGRect(origin: .zero, size: frame.size), session: session, controller: self)
+        let view = CameraView(frame: CGRect(origin: .zero, size: frame.size), controller: self)
         p.contentView = view
         panel = p
         cameraView = view
+        sink.onFrame = { [weak view] img in
+            Task { @MainActor in view?.showFrame(img) }
+        }
+    }
+
+    /// Pixelgröße des Bildbereichs an die Bildverarbeitung geben (bei jeder Größenänderung).
+    func updateSink() {
+        guard let view = cameraView else { return }
+        let scale = panel?.backingScaleFactor ?? 2
+        let size = view.videoRect.size
+        // Höchstens 1920 Pixel breit (mehr liefert die Kamera ohnehin nicht)
+        let factor = min(scale, 1920 / max(size.width, 1))
+        sink.update(target: CGSize(width: size.width * factor, height: size.height * factor), mirror: mirror, effect: effect)
     }
 
     private func defaultFrame() -> CGRect {
@@ -262,17 +388,21 @@ final class CameraController: NSObject {
         }
     }
 
-    /// Formats, das ein Ampel-Punkt gerade setzen würde (fürs Symbol im Punkt).
-    func dotTarget(_ i: Int) -> CameraFormat {
-        let group = CameraFormat.dotGroups[i]
-        if let k = group.firstIndex(of: format) { return group[(k + 1) % group.count] }
-        return CameraFormat(rawValue: Settings.shared.cameraDotChoice(i) ?? "").flatMap { group.contains($0) ? $0 : nil } ?? group[0]
+    /// Ampel: rot = schließen, gelb = nächstes Format, grün = nächster Look.
+    func dotClicked(_ i: Int) {
+        switch i {
+        case 0: onHide?()
+        case 1: onPickFormat?(format.next, "ampel-gelb")
+        default: onPickEffect?(effect.next, "ampel-grün")
+        }
     }
 
-    func dotClicked(_ i: Int) {
-        let f = dotTarget(i)
-        Settings.shared.setCameraDotChoice(i, f.rawValue)
-        onPickFormat?(f, "ampel")
+    func dotTooltip(_ i: Int) -> String {
+        switch i {
+        case 0: return "Kamera schließen"
+        case 1: return "Format: \(format.next.label)"
+        default: return "Look: \(effect.next.label)"
+        }
     }
 
     func contextMenu() -> NSMenu {
@@ -293,6 +423,16 @@ final class CameraController: NSObject {
         let formatItem = NSMenuItem(title: "Format", action: nil, keyEquivalent: "")
         formatItem.submenu = formatMenu
         menu.addItem(formatItem)
+
+        let fxMenu = NSMenu()
+        for e in CameraEffect.allCases {
+            let i = item(e.label, #selector(menuEffect(_:)), on: e == effect)
+            i.representedObject = e.rawValue
+            fxMenu.addItem(i)
+        }
+        let fxItem = NSMenuItem(title: "Look", action: nil, keyEquivalent: "")
+        fxItem.submenu = fxMenu
+        menu.addItem(fxItem)
 
         let devMenu = NSMenu()
         for d in devicesForMenu?() ?? [] {
@@ -324,6 +464,9 @@ final class CameraController: NSObject {
     @objc private func menuFormat(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let f = CameraFormat(rawValue: raw) { onPickFormat?(f, "kamera-menü") }
     }
+    @objc private func menuEffect(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let e = CameraEffect(rawValue: raw) { onPickEffect?(e, "kamera-menü") }
+    }
     @objc private func menuPickDevice(_ sender: NSMenuItem) {
         if let id = sender.representedObject as? String { onPickDevice?(id) }
     }
@@ -340,7 +483,7 @@ final class CameraPanel: NSPanel {
 /// Zeichnet das Fenster (Titelleiste, Ampel, Titel) und das Kamerabild; kümmert sich um Verschieben und Größe.
 @MainActor
 final class CameraView: NSView {
-    private let preview: AVCaptureVideoPreviewLayer
+    private let videoLayer = CALayer()
     private weak var controller: CameraController?
 
     private let root = CALayer()
@@ -351,7 +494,6 @@ final class CameraView: NSView {
     private var glyphLayers: [CAShapeLayer] = []
 
     private var chrome = true
-    private var mirror = true
     private var format: CameraFormat = .wide
     private var hoveringBar = false
 
@@ -401,8 +543,7 @@ final class CameraView: NSView {
     private let corner: CGFloat = 20
     private let edge: CGFloat = 8
 
-    init(frame: CGRect, session: AVCaptureSession, controller: CameraController) {
-        preview = AVCaptureVideoPreviewLayer(session: session)
+    init(frame: CGRect, controller: CameraController) {
         self.controller = controller
         super.init(frame: frame)
 
@@ -413,8 +554,9 @@ final class CameraView: NSView {
         layer = root
         wantsLayer = true
 
-        preview.videoGravity = .resizeAspectFill   // mittig zuschneiden
-        root.addSublayer(preview)
+        videoLayer.contentsGravity = .resizeAspectFill   // Bilder kommen schon passend zugeschnitten
+        videoLayer.backgroundColor = NSColor.black.cgColor
+        root.addSublayer(videoLayer)
 
         bar.backgroundColor = Theme.hex(0x2c2c2e).cgColor
         hairline.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
@@ -444,16 +586,24 @@ final class CameraView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) wird nicht benutzt") }
 
-    func apply(mirror: Bool, chrome: Bool, title: String, format: CameraFormat) {
-        self.mirror = mirror
+    func apply(chrome: Bool, title: String, format: CameraFormat) {
         self.chrome = chrome
         self.format = format
         titleLayer.string = title
-        if let c = preview.connection, c.isVideoMirroringSupported {
-            c.automaticallyAdjustsVideoMirroring = false
-            c.isVideoMirrored = false
-        }
         layoutChrome()
+    }
+
+    /// Bildbereich unter der Titelleiste.
+    var videoRect: CGRect {
+        let bh = chrome ? barHeight : 0
+        return CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - bh))
+    }
+
+    func showFrame(_ img: CGImage) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        videoLayer.contents = img
+        CATransaction.commit()
     }
 
     override func viewDidChangeBackingProperties() {
@@ -466,6 +616,7 @@ final class CameraView: NSView {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         layoutChrome()
+        controller?.updateSink()
     }
 
     private var barHeight: CGFloat { controller?.barHeight(forWidth: bounds.width) ?? 0 }
@@ -486,10 +637,8 @@ final class CameraView: NSView {
         let bh = chrome ? barHeight : 0
         root.cornerRadius = chrome ? min(10, max(4, w * 0.035)) : min(12, max(4, w * 0.04))
 
-        // Kamerabild unter der Leiste; Spiegeln über die Ebene (eindeutig)
-        preview.setAffineTransform(.identity)
-        preview.frame = CGRect(x: 0, y: 0, width: w, height: max(0, h - bh))
-        preview.setAffineTransform(mirror ? CGAffineTransform(scaleX: -1, y: 1) : .identity)
+        // Kamerabild unter der Leiste (Zuschnitt, Spiegeln und Look macht CameraFrameSink)
+        videoLayer.frame = CGRect(x: 0, y: 0, width: w, height: max(0, h - bh))
 
         bar.isHidden = !chrome
         bar.frame = CGRect(x: 0, y: h - bh, width: w, height: bh)
@@ -683,6 +832,6 @@ final class CameraView: NSView {
         } else {
             NSCursor.openHand.set()
         }
-        toolTip = dotHit(p).map { "Format: \(controller?.dotTarget($0).label ?? "")" }   // Tooltip ist nie im Video
+        toolTip = dotHit(p).flatMap { controller?.dotTooltip($0) }   // Tooltip ist nie im Video
     }
 }

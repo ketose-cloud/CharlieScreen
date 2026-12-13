@@ -92,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         camera.onToggleMirror = { [weak self] in self?.model.set(from: "kamera-menü") { $0.cameraMirror.toggle() } }
         camera.onToggleChrome = { [weak self] in self?.model.set(from: "kamera-menü") { $0.cameraChrome.toggle() } }
         camera.onPickFormat = { [weak self] f, source in self?.model.set(from: source) { $0.cameraFormat = f } }
+        camera.onPickEffect = { [weak self] e, source in self?.model.set(from: source) { $0.cameraEffect = e } }
         camera.onHide = { [weak self] in self?.model.set(from: "kamera-menü") { $0.cameraOn = false } }
         model.onCameraChange = { [weak self] in self?.applyCamera() }
         applyCamera()
@@ -116,7 +117,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         let options = CameraController.Options(deviceID: model.cameraID, format: model.cameraFormat,
-                                               mirror: model.cameraMirror, chrome: model.cameraChrome)
+                                               mirror: model.cameraMirror, chrome: model.cameraChrome,
+                                               effect: model.cameraEffect)
         camera.show(options) { [weak self] result in
             guard let self else { return }
             switch result {

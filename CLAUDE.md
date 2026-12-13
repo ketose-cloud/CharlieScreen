@@ -81,6 +81,14 @@ Farb-Tags, Datenrate).
   56,8 fps an, weil das Auffüllen erst ab Lücken von 1,5 Bildern griff. Jetzt gibt es ein **festes Bildraster** (wie BetterCapture):
   Zeitstempel = sessionStart + k/fps, zwei Bilder im selben Platz → das zweite fällt weg, leere Plätze bekommen das letzte Bild,
   beim Stopp wird bis zum Ende aufgefüllt. Erwartet sind ab jetzt im Log `fpsSchnitt` ≈ 60 und in `pruefung` fps = 60.
+- **0.7.0** – Bericht 14.12. 00:04: 60 fps bestätigt (718 von 3510 Bildern aufgefüllt). **Problem: Das Video zeigte nicht genau
+  den gezeichneten Ausschnitt**, die Kamera stand nicht mehr auf der Drittel-Linie. Ursache: Das Overlay-Panel wurde von macOS
+  vermutlich unter die Menüleiste geschoben (`constrainFrameRect`), gerechnet wurde aber mit `screen.frame`. Jetzt überschreibt
+  `OverlayPanel.constrainFrameRect` das, und `confirm()` rechnet den Rahmen über `window.convertToScreen` um. Im Log stehen
+  `overlayFenster` und `bildschirmFrame` zum Gegenprüfen. Kamera-Ampel neu: **rot = schließen** („das X soll X sein“),
+  **gelb = nächstes Format** (4:3 → 16:9 → 1:1 → 4:5 → 9:16), **grün = nächster Look** (Neutral, Warm, Schwarzweiß, Vintage).
+  Die Kamera läuft jetzt über `AVCaptureVideoDataOutput` → `CameraFrameSink` (Zuschnitt, Spiegeln und Look mit CoreImage, auf
+  Fenster-Pixel verkleinert) statt über PreviewLayer. Das Mini-Fenster ist frischer: Karten, Kapsel-Schalter und kaum Erklärtext.
 
 ## Design-Entscheidungen
 - **Eigene schlanke App statt BetterCapture-Fork:** Der Nutzer braucht nur Bereich + Format + Systemton. BetterCapture braucht Xcode

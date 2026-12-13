@@ -125,9 +125,10 @@ final class Settings {
         set { d.set(newValue, forKey: "cameraChrome") }
     }
 
-    /// Welches Format ein Ampel-Punkt zuletzt hatte (z. B. rot = 4:3), damit er beim nächsten Klick dorthin geht.
-    func cameraDotChoice(_ i: Int) -> String? { d.string(forKey: "cameraDot\(i)") }
-    func setCameraDotChoice(_ i: Int, _ v: String) { d.set(v, forKey: "cameraDot\(i)") }
+    var cameraEffect: String {
+        get { d.string(forKey: "cameraEffect") ?? "neutral" }
+        set { d.set(newValue, forKey: "cameraEffect") }
+    }
 
     var cameraFrame: CGRect? {
         get { d.string(forKey: "cameraFrame").flatMap(FrameGeometry.decode) }
