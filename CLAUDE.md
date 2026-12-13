@@ -1,0 +1,58 @@
+# CLAUDE.md – Projektgedächtnis für Claude Code
+
+## Projekt
+- **Name:** CharlieScreen – Menüleisten-App für den Mac: Bildschirmausschnitt in festem Format (5:4, 16:9, 9:16, 4:5)
+  mit Drittel-Raster wählen, mit Ton vom Mac in hoher Qualität (HEVC) aufnehmen, Ergebnis landet in
+  iCloud Drive › `clip transfer` (gleicher Ordner wie Reelation `EXPORT_DEFAULT`).
+- **Nutzer:** M1 Max MacBook Pro (2021). Will es einfacher als OBS: Rahmen platzieren → Aufnehmen.
+- **Geschwister-Projekte:** `ketose-cloud/Reelation` (Python, nutzt 5:4 = 1350×1080 und 4:5 = 1080×1350,
+  Export nach iCloud › clip transfer), `ketose-cloud/WaterLevel` (JUCE; Vorbild für `install-macos.command`,
+  GitHub-Actions-Build mit „Test build“-Release, Farben aus `WaterLookAndFeel.h`).
+
+## Tech-Stack
+- Swift 5.9 (Sprachmodus 5), Swift Package Manager, AppKit, ScreenCaptureKit, AVFoundation, VideoToolbox, Carbon (Hotkey).
+- macOS 13+. Kein Xcode-Projekt: gebaut wird mit `swift build` (Command Line Tools reichen).
+
+## Befehle
+```bash
+swift test                                   # Tests für CharlieCore (auf dem Mac)
+scripts/make-app.sh build                    # build/CharlieScreen.app (eigene Architektur)
+scripts/make-app.sh dist universal           # wie im CI
+./scripts/install-macos.command              # bauen, signieren, nach /Applications, starten
+```
+Im Linux-Container gibt es kein AppKit: Nur `CharlieCore` lässt sich testen. Dafür ein Hilfspaket bauen, das nur
+`Sources/CharlieCore` und `Tests/CharlieCoreTests` enthält (Swift-Toolchain für Ubuntu von swift.org).
+Die ganze App kompiliert nur der GitHub-Build (`.github/workflows/build.yml`, macos-15). Ob er grün war, zeigt das
+Release `test-build`: `gh api repos/ketose-cloud/CharlieScreen/releases/tags/test-build` (die Actions-API ist im
+Container gesperrt).
+
+## Struktur
+```
+Sources/CharlieCore/Formats.swift        Formate, Ausgabegrößen, Bitrate (EncoderPlan)
+Sources/CharlieCore/FrameGeometry.swift  Rahmen: aufziehen, Griffe, verschieben, skalieren, Raster, sourceRect
+Sources/CharlieScreen/AppDelegate.swift  Menüleiste, Zustände (idle/selecting/starting/recording/stopping), Speichern
+Sources/CharlieScreen/SelectionOverlay.swift  Overlay je Bildschirm, Rahmen + Raster + Werkzeugleiste, Tastatur/Maus
+Sources/CharlieScreen/Recorder.swift     ScreenCaptureKit → AVAssetWriter (HEVC + AAC, .mp4)
+Sources/CharlieScreen/RecordingHUD.swift roter Rahmen + Stopp-Knopf während der Aufnahme
+Sources/CharlieScreen/Settings.swift     UserDefaults, Speicherorte, gemerkte Rahmen je Bildschirm+Format
+Sources/CharlieScreen/HotKey.swift       ⌥⌘R global (Carbon)
+scripts/                                 make-app.sh, install-macos.command, Info.plist, make-icon.swift
+```
+
+## Arbeitsregeln für Claude
+1. Antworte auf Deutsch. UI-Texte Deutsch, Du-Form, einfach.
+2. Kleine Commits im Format Conventional Commits (`feat:`, `fix:`, `docs:` …).
+3. Bei jeder Version `VERSION` hochzählen (Info.plist bekommt sie beim Bauen).
+4. Nach Änderungen an `CharlieCore`: Tests laufen lassen. Nach Änderungen an der App: Push, dann prüfen, ob `test-build` neu ist.
+
+## Design-Entscheidungen
+- **Eigene schlanke App statt BetterCapture-Fork:** Der Nutzer braucht nur Bereich + Format + Systemton. BetterCapture braucht Xcode
+  (.xcodeproj), wir bauen mit den Command Line Tools. Übernommen wurden nur Ideen (MIT): `sourceRect`, Encoder-Keys, Frame-Status.
+- **Overlay nicht im Video:** Overlay wird vor dem Start geschlossen. Rahmen und Stopp-Knopf während der Aufnahme gehören zur eigenen
+  App, und die schließt der `SCContentFilter` aus (`excludingApplications`). Zusätzlich ist `sharingType = .none` gesetzt.
+- **Farben:** `colorSpaceName = sRGB` (P3 → Rec.-709-Primärfarben) und BGRA; der Writer taggt Rec. 709.
+- **Standbilder:** Bei Frame-Status `.idle` wird das letzte Bild wiederholt (gleichmäßige Bildrate), beim Stopp wird es bis zum
+  Ende gehalten (Video so lang wie der Ton). Deshalb `queueDepth = 8`.
+- **Speichern:** Erst in den Temp-Ordner schreiben, danach verschieben. So lädt iCloud nie eine halbe Datei hoch.
+- **Signatur:** `install-macos.command` legt einmalig ein lokales Zertifikat „CharlieScreen Local Signing“ an. Dadurch bleibt die
+  Bildschirmaufnahme-Erlaubnis über Updates erhalten. Fallback ist ad hoc plus `tccutil reset`.

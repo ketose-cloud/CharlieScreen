@@ -1,0 +1,72 @@
+# Baut CharlieScreen auf einem echten Mac (GitHub-Runner), führt die Tests aus und legt die fertige App
+# als Download ab: Code → Releases → „Test build“ (CharlieScreen-<version>-macOS.zip).
+# Aufbau wie bei WaterLevel. Das Repo ist öffentlich, macOS-Minuten kosten hier nichts.
+#
+# Läuft bei jedem Push und von Hand (Actions → Build → Run workflow).
+
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    name: macOS (Apple Silicon + Intel)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Werkzeuge
+        run: |
+          swift --version
+          sw_vers
+
+      - name: Tests (Formate, Geometrie)
+        run: swift test
+
+      - name: App bauen (Universal)
+        run: scripts/make-app.sh dist universal
+
+      - name: Prüfen
+        run: |
+          app=dist/CharlieScreen.app
+          lipo -archs "$app/Contents/MacOS/CharlieScreen"
+          codesign --verify --strict --verbose=2 "$app"
+          plutil -lint "$app/Contents/Info.plist"
+          test -f "$app/Contents/Resources/CharlieScreen.icns" && echo "Symbol vorhanden"
+
+      - name: Packen
+        id: pack
+        run: |
+          version=$(tr -d '[:space:]' < VERSION)
+          zip="CharlieScreen-$version-macOS.zip"
+          (cd dist && ditto -c -k --keepParent CharlieScreen.app "$zip")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "zip=dist/$zip" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CharlieScreen-${{ steps.pack.outputs.version }}-macOS
+          path: ${{ steps.pack.outputs.zip }}
+          retention-days: 30
+          compression-level: 0
+
+      - name: Release „Test build“
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release delete test-build --cleanup-tag --yes 2>/dev/null || true
+          gh release create test-build --prerelease --target "$GITHUB_SHA" \
+            --title "Test build ${{ steps.pack.outputs.version }} ($(date -u +%Y-%m-%d))" \
+            --notes "Gebaut aus ${GITHUB_REF_NAME} (${GITHUB_SHA::7}). Entpacken, CharlieScreen.app nach „Programme“ ziehen, Rechtsklick › Öffnen. Besser: scripts/install-macos.command (behält die Aufnahme-Erlaubnis bei Updates)." \
+            "${{ steps.pack.outputs.zip }}"

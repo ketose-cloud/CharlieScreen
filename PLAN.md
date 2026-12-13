@@ -6,6 +6,17 @@ Stand der Recherche: 13.12.2026
 
 ---
 
+## Update 13.12.2026 – Entscheidungen nach deiner Rückmeldung
+
+- **Formate:** 5:4 quer, 16:9 quer, 9:16 hoch (voll), 4:5 hoch. Kein Mittelkreuz, nur Drittel-Raster.
+- **Ton:** nur Ton vom Mac, kein Mikrofon.
+- **Speichern:** iCloud Drive › `clip transfer`, also derselbe Ordner wie bei Reelation. Wählbar sind auch Filme, Downloads oder Schreibtisch. Dazu kommt „Per AirDrop senden“.
+- **Mac:** M1 Max MacBook Pro 2021.
+- **Bauweise geändert:** Statt eines Forks von BetterCapture gibt es eine eigene, schlanke Swift-App. BetterCapture braucht Xcode, CharlieScreen baut mit den Command Line Tools per Doppelklick auf `install-macos.command`, wie WaterLevel. Von BetterCapture (MIT) sind nur die bewährten Ideen übernommen: `sourceRect`, Encoder-Einstellungen, Frame-Status.
+- Umgesetzt in Version 0.1.0, siehe [README.md](README.md).
+
+---
+
 ## 1. Was es schon gibt (Recherche GitHub + Web)
 
 | Projekt | Lizenz | ★ | Stack | Relevant für uns | Fehlt |
