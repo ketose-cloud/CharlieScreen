@@ -355,8 +355,37 @@ final class CameraView: NSView {
     private var format: CameraFormat = .wide
     private var hoveringBar = false
 
-    // Ampel-Farben wie macOS (Füllung, Rand)
+    // Ampel-Farben wie macOS (Füllung, Rand) und die Farbe der Symbole beim Drüberfahren
     private static let dotColors: [(UInt32, UInt32)] = [(0xff5f57, 0xe0443e), (0xfebc2e, 0xdea123), (0x28c840, 0x1aab29)]
+    private static let glyphColors: [UInt32] = [0x820005, 0x985712, 0x0b650d]
+
+    /// × (rot), − (gelb), zwei Dreiecke nach außen (grün, Vollbild) – im Punkt mit Durchmesser `d`.
+    static func glyphPath(_ i: Int, size d: CGFloat) -> CGPath {
+        let p = CGMutablePath()
+        let c = d / 2
+        switch i {
+        case 0:
+            let k = d * 0.2
+            p.move(to: CGPoint(x: c - k, y: c - k)); p.addLine(to: CGPoint(x: c + k, y: c + k))
+            p.move(to: CGPoint(x: c - k, y: c + k)); p.addLine(to: CGPoint(x: c + k, y: c - k))
+        case 1:
+            let k = d * 0.25
+            p.move(to: CGPoint(x: c - k, y: c)); p.addLine(to: CGPoint(x: c + k, y: c))
+        default:
+            let k = d * 0.24, t = d * 0.08
+            // oben links
+            p.move(to: CGPoint(x: c - k, y: c + k))
+            p.addLine(to: CGPoint(x: c + t, y: c + k))
+            p.addLine(to: CGPoint(x: c - k, y: c - t))
+            p.closeSubpath()
+            // unten rechts
+            p.move(to: CGPoint(x: c + k, y: c - k))
+            p.addLine(to: CGPoint(x: c - t, y: c - k))
+            p.addLine(to: CGPoint(x: c + k, y: c + t))
+            p.closeSubpath()
+        }
+        return p
+    }
 
     private enum Drag {
         case none
@@ -401,8 +430,7 @@ final class CameraView: NSView {
             bar.addSublayer(d)
             dotLayers.append(d)
             let g = CAShapeLayer()
-            g.fillColor = nil
-            g.strokeColor = NSColor.black.withAlphaComponent(0.6).cgColor
+            g.lineCap = .round
             g.isHidden = true
             d.addSublayer(g)
             glyphLayers.append(g)
@@ -474,19 +502,15 @@ final class CameraView: NSView {
             d.frame = r
             d.path = CGPath(ellipseIn: CGRect(origin: .zero, size: r.size), transform: nil)
             d.lineWidth = max(0.5, 0.5 * s)
-            // Symbol im Punkt: die Form des Formats (wie macOS beim Drüberfahren ×, −, ↔ zeigt)
-            let group = CameraFormat.dotGroups[i]
-            let active = group.contains(format)
-            // im aktiven Punkt: aktuelles Format (ausgefüllt), sonst das Format, das ein Klick setzt
-            let f = active ? format : (controller?.dotTarget(i) ?? group[0])
-            let box = r.width * 0.56
-            let gw = f.aspect >= 1 ? box : box * f.aspect
-            let gh = f.aspect >= 1 ? box / f.aspect : box
+            // Symbole wie bei macOS beim Drüberfahren: × − und die Vollbild-Pfeile. Dass die Punkte das Format wechseln,
+            // sieht man ihnen bewusst nicht an – im Video soll es wie ein echtes Apple-Fenster aussehen.
             let g = glyphLayers[i]
             g.frame = CGRect(origin: .zero, size: r.size)
-            g.path = CGPath(rect: CGRect(x: (r.width - gw) / 2, y: (r.height - gh) / 2, width: gw, height: gh), transform: nil)
-            g.lineWidth = max(0.8, 1.1 * s)
-            g.fillColor = active ? NSColor.black.withAlphaComponent(0.45).cgColor : nil
+            g.path = CameraView.glyphPath(i, size: r.width)
+            g.lineWidth = max(0.7, 1.1 * s)
+            let ink = Theme.hex(CameraView.glyphColors[i]).cgColor
+            g.strokeColor = i == 2 ? nil : ink
+            g.fillColor = i == 2 ? ink : nil
             g.isHidden = !hoveringBar
         }
 
@@ -642,7 +666,9 @@ final class CameraView: NSView {
     }
 
     private func updateHover(_ p: CGPoint) {
-        let overBar = chrome && bounds.contains(p) && p.y > bounds.height - barHeight
+        // wie macOS: Symbole nur, wenn die Maus über der Punkte-Gruppe ist
+        let rects = dotRects()
+        let overBar = chrome && rects[0].union(rects[2]).insetBy(dx: -4, dy: -4).contains(p)
         if overBar != hoveringBar {
             hoveringBar = overBar
             layoutChrome()
@@ -657,6 +683,6 @@ final class CameraView: NSView {
         } else {
             NSCursor.openHand.set()
         }
-        toolTip = dotHit(p).map { "Format \(controller?.dotTarget($0).label ?? "")" }
+        toolTip = dotHit(p).map { "Format: \(controller?.dotTarget($0).label ?? "")" }   // Tooltip ist nie im Video
     }
 }

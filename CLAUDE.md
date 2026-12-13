@@ -74,6 +74,9 @@ Farb-Tags, Datenrate).
   Neu-Aufziehen sind entfernt. **⌘Z / „↶ Zurück“** macht Rahmen- und Formatänderungen rückgängig (`history`). Kamera: Größe an allen
   vier Ecken und Kanten ändern; die Ampel-Punkte sind Gruppen, ein zweiter Klick wechselt innerhalb (rot 16:9 ↔ 4:3, grün 4:5 ↔ 9:16),
   die letzte Wahl je Punkt wird gemerkt (`cameraDot<i>`). Der Nutzer will meist 4:3.
+  Nachtrag: Den Punkten soll man die Format-Funktion im Video **nicht ansehen**. Beim Drüberfahren erscheinen deshalb die echten
+  macOS-Symbole (× − Vollbild-Pfeile) nur über der Punkte-Gruppe, statt Format-Formen. Die Funktion verrät nur der Tooltip, und der
+  ist nie im Video.
 
 ## Design-Entscheidungen
 - **Eigene schlanke App statt BetterCapture-Fork:** Der Nutzer braucht nur Bereich + Format + Systemton. BetterCapture braucht Xcode
