@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// Griffe am Aufnahme-Rahmen.
 public enum FrameHandle: CaseIterable, Sendable {

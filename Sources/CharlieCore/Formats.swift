@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// Die Seitenverhältnisse, in denen aufgenommen wird.
 /// Größen wie in Reelation: 5:4 = 1350×1080, 4:5 = 1080×1350 (kurze Seite 1080).
