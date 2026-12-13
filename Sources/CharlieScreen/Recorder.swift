@@ -59,6 +59,9 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private var lastVideoTime: CMTime = .invalid
     private var lastPixelBuffer: CVPixelBuffer?
     private var frameSeconds = 1.0 / 60
+    /// Festes Bildraster (0.6.0): Bild k liegt genau bei sessionStart + k/fps. Leere Plätze bekommen das letzte Bild.
+    private var fps: Int32 = 60
+    private var lastSlot: Int64 = -1
     private var frames = 0
     private var repeatedFrames = 0
     private var skippedFrames = 0
@@ -170,6 +173,8 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             self.lastVideoTime = .invalid
             self.lastPixelBuffer = nil
             self.frameSeconds = 1.0 / Double(req.fps)
+            self.fps = Int32(req.fps)
+            self.lastSlot = -1
             self.frames = 0
             self.repeatedFrames = 0
             self.skippedFrames = 0
@@ -241,24 +246,19 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             writer.startSession(atSourceTime: time)
             sessionStart = time
         }
-        if lastVideoTime.isValid {
-            // nie rückwärts und nicht schneller als die Bildrate (Zeitstempel-Zittern)
-            guard CMTimeSubtract(time, lastVideoTime).seconds >= frameSeconds * 0.5 else { return }
-        }
-        // Lücken füllen: ProMotion liefert bei wenig Bewegung seltener Bilder (Bericht 13.12.: 49 statt 60 fps).
-        // Das letzte Bild an den fehlenden Stellen wiederholen → gleichmäßige Bildrate in der Datei.
-        if !repeated, let last = lastPixelBuffer, lastVideoTime.isValid {
-            let gap = CMTimeSubtract(time, lastVideoTime).seconds
-            var missing = Int((gap / frameSeconds).rounded()) - 1
-            missing = min(missing, Int(2 / frameSeconds))   // höchstens 2 s auffüllen
-            var i = 1
-            while i <= missing && videoInput.isReadyForMoreMediaData {
-                let t = CMTimeAdd(lastVideoTime, CMTime(seconds: frameSeconds, preferredTimescale: 600_000))
-                guard CMTimeCompare(t, time) < 0, adaptor.append(last, withPresentationTime: t) else { break }
-                lastVideoTime = t
+        // Festes 60-fps-Raster (Bericht 13.12. 19:45: 56,8 fps trotz Auffüllen, weil die Lücken meist < 1,5 Bilder waren).
+        // Jedes Bild bekommt seinen Platz im Raster; zwei Bilder im selben Platz → das zweite fällt weg;
+        // leere Plätze davor bekommen das letzte Bild (ProMotion liefert bei wenig Bewegung seltener).
+        let slot = slotIndex(time)
+        guard slot > lastSlot else { return }
+        if let last = lastPixelBuffer, lastSlot >= 0 {
+            var k = lastSlot + 1
+            while k < slot && k - lastSlot <= Int64(2 * fps) && videoInput.isReadyForMoreMediaData {   // höchstens 2 s
+                guard adaptor.append(last, withPresentationTime: slotTime(k)) else { break }
                 frames += 1
                 filledFrames += 1
-                i += 1
+                lastSlot = k
+                k += 1
             }
         }
         guard videoInput.isReadyForMoreMediaData else {
@@ -266,8 +266,10 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             return
         }
         if frames == 0 { logFirstFrame(pb) }
-        if adaptor.append(pb, withPresentationTime: time) {
-            lastVideoTime = time
+        let t = slotTime(slot)
+        if adaptor.append(pb, withPresentationTime: t) {
+            lastSlot = slot
+            lastVideoTime = t
             lastPixelBuffer = pb
             frames += 1
             if repeated { repeatedFrames += 1 }
@@ -281,6 +283,14 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         } else {
             reportFailureIfNeeded()
         }
+    }
+
+    private func slotIndex(_ time: CMTime) -> Int64 {
+        Int64((CMTimeSubtract(time, sessionStart).seconds * Double(fps)).rounded())
+    }
+
+    private func slotTime(_ k: Int64) -> CMTime {
+        CMTimeAdd(sessionStart, CMTime(value: k, timescale: fps))
     }
 
     private func handleAudio(_ sb: CMSampleBuffer) {
@@ -332,11 +342,26 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
                 // Ende = jetzt (gleiche Uhr wie ScreenCaptureKit). Letztes Bild bis zum Ende stehen lassen,
                 // sonst ist das Video bei Standbild am Schluss kürzer als der Ton.
                 let end = CMClockGetTime(CMClockGetHostTimeClock())
-                if let last = self.lastPixelBuffer, let adaptor = self.adaptor,
-                   CMTimeSubtract(end, self.lastVideoTime).seconds > self.frameSeconds, videoInput.isReadyForMoreMediaData {
-                    if adaptor.append(last, withPresentationTime: end) { self.lastVideoTime = end }
+                if let last = self.lastPixelBuffer, let adaptor = self.adaptor {
+                    // Raster bis zum Ende mit dem letzten Bild füllen (höchstens 2 s, danach ein Bild am Ende)
+                    let endSlot = self.slotIndex(end)
+                    var k = self.lastSlot + 1
+                    while k <= endSlot && k - self.lastSlot <= Int64(2 * self.fps) && videoInput.isReadyForMoreMediaData {
+                        guard adaptor.append(last, withPresentationTime: self.slotTime(k)) else { break }
+                        self.frames += 1
+                        self.filledFrames += 1
+                        self.lastSlot = k
+                        self.lastVideoTime = self.slotTime(k)
+                        k += 1
+                    }
+                    if self.lastSlot < endSlot, videoInput.isReadyForMoreMediaData,
+                       adaptor.append(last, withPresentationTime: self.slotTime(endSlot)) {
+                        self.lastSlot = endSlot
+                        self.lastVideoTime = self.slotTime(endSlot)
+                    }
                 }
-                let endTime = CMTimeMaximum(self.lastVideoTime, end)
+                // Ende = nach dem letzten Bild (volle Bilddauer)
+                let endTime = CMTimeAdd(self.lastVideoTime, CMTime(value: 1, timescale: self.fps))
                 videoInput.markAsFinished()
                 self.audioInput?.markAsFinished()
                 writer.endSession(atSourceTime: endTime)

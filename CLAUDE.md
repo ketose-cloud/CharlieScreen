@@ -77,6 +77,10 @@ Farb-Tags, Datenrate).
   Nachtrag: Den Punkten soll man die Format-Funktion im Video **nicht ansehen**. Beim Drüberfahren erscheinen deshalb die echten
   macOS-Symbole (× − Vollbild-Pfeile) nur über der Punkte-Gruppe, statt Format-Formen. Die Funktion verrät nur der Tooltip, und der
   ist nie im Video.
+- **0.6.0** – Bericht 19:45 („so wie ich es mir vorgestellt habe“): Alles läuft, Kamera im Video, A/V 0,08 s. Es kamen aber nur
+  56,8 fps an, weil das Auffüllen erst ab Lücken von 1,5 Bildern griff. Jetzt gibt es ein **festes Bildraster** (wie BetterCapture):
+  Zeitstempel = sessionStart + k/fps, zwei Bilder im selben Platz → das zweite fällt weg, leere Plätze bekommen das letzte Bild,
+  beim Stopp wird bis zum Ende aufgefüllt. Erwartet sind ab jetzt im Log `fpsSchnitt` ≈ 60 und in `pruefung` fps = 60.
 
 ## Design-Entscheidungen
 - **Eigene schlanke App statt BetterCapture-Fork:** Der Nutzer braucht nur Bereich + Format + Systemton. BetterCapture braucht Xcode
