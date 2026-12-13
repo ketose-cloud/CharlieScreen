@@ -73,7 +73,7 @@ struct ControlPanelView: View {
                         Toggle("Spiegeln", isOn: $model.cameraMirror)
                     }
                     .toggleStyle(.checkbox)
-                    Text("Ampel-Punkte im Fenster: rot = 16:9, gelb = 1:1, grün = 4:5. Ziehen = verschieben, Ecke oder Scrollen = Größe, Rechtsklick = Menü, ⌥⌘K = ein/aus. Liegt das Fenster im Rahmen, ist es im Video.")
+                    Text("Ampel-Punkte: rot = quer (16:9 ↔ 4:3, nochmal klicken wechselt), gelb = 1:1, grün = hoch (4:5 ↔ 9:16). Ziehen = verschieben, Ecken, Kanten oder Scrollen = Größe, Rechtsklick = Menü, ⌥⌘K = ein/aus. Liegt das Fenster im Rahmen, ist es im Video.")
                         .font(.system(size: 11))
                         .foregroundColor(dim)
                         .fixedSize(horizontal: false, vertical: true)

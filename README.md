@@ -33,15 +33,16 @@ Alternativ ohne Bauen: **Releases › Test build** öffnen, die `.zip` laden, `C
 
 **Kamera-Fenster** (Mini-Fenster › Kamera-Fenster › Zeigen, oder **⌥⌘K**):
 - Zur Wahl stehen alle Kameras des Macs: eingebaut, extern oder das iPhone als Kamera.
-- Das Fenster sieht aus wie ein macOS-Fenster mit Titelleiste und den drei Ampel-Punkten. Die **Punkte wechseln das Format**: rot = 16:9, gelb = 1:1, grün = 4:5 hoch. Im Mini-Fenster gibt es zusätzlich 4:3 und 9:16. Das Bild wird mittig zugeschnitten, nicht verzerrt. Der Fensterrahmen ist abschaltbar.
-- Ziehen = verschieben. Ecke ziehen oder Scrollen = Größe; das Format bleibt dabei fest. Rechtsklick = Format, Kamera, Größe, Fensterrahmen, Spiegeln, Ausblenden.
+- Das Fenster sieht aus wie ein macOS-Fenster mit Titelleiste und den drei Ampel-Punkten. Die **Punkte wechseln das Format**: rot = quer (16:9, nochmal klicken = 4:3), gelb = 1:1, grün = hoch (4:5, nochmal klicken = 9:16). Jeder Punkt merkt sich deine letzte Wahl. Das Bild wird mittig zugeschnitten, nicht verzerrt. Der Fensterrahmen ist abschaltbar.
+- Ziehen = verschieben. Alle Ecken, Kanten oder Scrollen = Größe; das Format bleibt dabei fest. Rechtsklick = Format, Kamera, Größe, Fensterrahmen, Spiegeln, Ausblenden.
 - Das Fenster liegt über allem, auch über dem Rahmen, und kommt mit ins Video, wenn es im Rahmen liegt.
 
 **Rahmen:**
+- Nur der Rahmen selbst reagiert auf die Maus: reingreifen = verschieben, Ecken oder Kanten = Größe. **Daneben klickst du ganz normal** auf alles darunter; der Rahmen springt nicht mehr weg.
+- **⌘Z** oder **↶ Zurück** in der Leiste macht den letzten Schritt rückgängig, auch mehrmals hintereinander.
 - **⌘ gedrückt halten:** Klicks gehen durch den Rahmen und das Overlay auf die Fenster darunter, z. B. um das Webcam-Fenster zu verschieben. Der Rahmen ist dann gelb gestrichelt. Loslassen, und der Rahmen ist wieder dran.
 - **⌥⌘R** (oder Klick auf das Kreis-Symbol oben rechts) zeigt den Rahmen. Nochmal **⌥⌘R** stoppt die Aufnahme.
 - Rahmen **ziehen** = verschieben. **Ecken, Kanten oder Scrollen** = Größe ändern, das Format bleibt dabei fest.
-- **Neben den Rahmen klicken** setzt den Rahmen dorthin. **Neben dem Rahmen ziehen** zieht einen neuen auf.
 - **Anderer Bildschirm:** Klick auf ihn, und der Rahmen wandert dorthin.
 - **1–4** oder **Tab** wechseln das Format: 5:4, 16:9, 9:16, 4:5.
 - **F** macht den Rahmen so groß wie möglich, z. B. volles 9:16 über die ganze Bildschirmhöhe.

@@ -23,8 +23,10 @@ final class OverlayPanel: NSPanel {
 }
 
 /// Zeigt auf jedem Bildschirm ein abgedunkeltes Overlay. Auf einem davon liegt der Rahmen mit Drittel-Raster.
+/// Nur der Rahmen (mit Griffzone) und die Werkzeugleiste nehmen Klicks an – daneben klickt man ganz normal auf
+/// alles darunter (0.5.0: vorher sprang der Rahmen bei einem Klick daneben dorthin).
+/// Solange ⌘ gedrückt ist, gehen auch Klicks in den Rahmen durch. ⌘Z / „Zurück“ macht den letzten Schritt rückgängig.
 /// Klick auf einen anderen Bildschirm holt den Rahmen dorthin.
-/// Solange ⌘ gedrückt ist, gehen alle Klicks durch (Fenster darunter verschieben, z. B. die Webcam).
 @MainActor
 final class SelectionController {
     private var panels: [OverlayPanel] = []
@@ -36,6 +38,8 @@ final class SelectionController {
     private let onFormat: (AspectFormat) -> Void
     private var modifierTimer: Timer?
     private(set) var passThrough = false
+    /// Frühere Stände (Format, Rahmen) für ⌘Z.
+    private var history: [(AspectFormat, CGRect)] = []
 
     init(format: AspectFormat, onConfirm: @escaping (Selection) -> Void, onCancel: @escaping () -> Void,
          onFormat: @escaping (AspectFormat) -> Void) {
@@ -79,19 +83,73 @@ final class SelectionController {
         if let v = views.first(where: { $0.screen == start }) ?? views.first {
             activate(v, reason: "start")
         }
-        // ⌘ abfragen (ohne Bedienungshilfen-Freigabe): 30× pro Sekunde
-        modifierTimer = Timer.scheduledTimer(timeInterval: 1.0 / 30, target: self, selector: #selector(checkModifiers),
+        // Maus und ⌘ abfragen (ohne Bedienungshilfen-Freigabe): 60× pro Sekunde entscheiden, ob das Overlay
+        // an dieser Stelle Klicks annimmt oder durchlässt
+        modifierTimer = Timer.scheduledTimer(timeInterval: 1.0 / 60, target: self, selector: #selector(routeMouse),
                                              userInfo: nil, repeats: true)
+        routeMouse()
     }
 
-    @objc private func checkModifiers() {
+    @objc private func routeMouse() {
         let cmd = NSEvent.modifierFlags.contains(.command)
-        guard cmd != passThrough else { return }
-        passThrough = cmd
-        for p in panels { p.ignoresMouseEvents = cmd }
-        for v in views { v.needsDisplay = true }
-        if !cmd { NSCursor.arrow.set() }
-        Log.event("overlay", ["aktion": cmd ? "durchklicken-an" : "durchklicken-aus"])
+        if cmd != passThrough {
+            passThrough = cmd
+            for v in views { v.needsDisplay = true }
+            Log.event("overlay", ["aktion": cmd ? "durchklicken-an" : "durchklicken-aus"])
+        }
+        let mouse = NSEvent.mouseLocation
+        for (panel, view) in zip(panels, views) {
+            let local = CGPoint(x: mouse.x - panel.frame.minX, y: mouse.y - panel.frame.minY)
+            let catches: Bool
+            if view.isDragging {
+                catches = true                       // laufende Bewegung nie unterbrechen
+            } else if cmd {
+                catches = false
+            } else if !view.isActive {
+                catches = true                       // anderer Bildschirm: Klick holt den Rahmen her
+            } else {
+                catches = view.catchesMouse(at: local)
+            }
+            if panel.ignoresMouseEvents == catches {
+                panel.ignoresMouseEvents = !catches
+                if catches && view.bounds.contains(local) { view.updateCursorNow(at: local) }
+            }
+        }
+    }
+
+    // MARK: Rückgängig
+
+    func pushHistory() {
+        guard let v = activeView else { return }
+        if let last = history.last, last.0 == format, last.1 == v.rect { return }
+        history.append((format, v.rect))
+        if history.count > 100 { history.removeFirst() }
+    }
+
+    /// Letzten Eintrag wieder weg, wenn sich doch nichts geändert hat.
+    func dropHistoryIfUnchanged() {
+        guard let v = activeView, let last = history.last, last.0 == format, last.1 == v.rect else { return }
+        history.removeLast()
+    }
+
+    var canUndo: Bool { !history.isEmpty }
+
+    func undo(via: String) {
+        guard let v = activeView else { return }
+        v.flushGestures()
+        guard let (f, rect) = history.popLast() else {
+            NSSound.beep()
+            return
+        }
+        let old = v.rect
+        if f != format {
+            remember(v)
+            format = f
+            onFormat(f)
+        }
+        v.show(rect: rect, format: f)
+        Log.event("rahmen", ["aktion": "zurück-\(via)", "format": f.rawValue, "von": Log.rect(old), "nach": Log.rect(rect),
+                             "nochZurueck": history.count])
     }
 
     /// Rahmen auf diesen Bildschirm holen.
@@ -114,6 +172,8 @@ final class SelectionController {
 
     func setFormat(_ f: AspectFormat, via: String) {
         guard let view = activeView, f != format else { return }
+        view.flushGestures()
+        pushHistory()
         remember(view)
         let center = CGPoint(x: view.rect.midX, y: view.rect.midY)
         let old = view.rect
@@ -198,9 +258,13 @@ final class OverlayView: NSView {
         case none
         case move(offset: CGVector)
         case resize(FrameHandle)
-        case draw(anchor: CGPoint, moved: Bool)
     }
     private var drag: Drag = .none
+    var isDragging: Bool { if case .none = drag { return false }; return true }
+
+    /// Griffzone um den Rahmen (außen und innen), Ecken etwas größer.
+    private let edgeZone: CGFloat = 10
+    private let cornerZone: CGFloat = 22
 
     // fürs Log: eine Zeile pro fertiger Bewegung
     private var gestureStart: CGRect?
@@ -217,6 +281,7 @@ final class OverlayView: NSView {
         toolbar.onRecord = { [weak self] in self?.controller?.confirm(via: "knopf") }
         toolbar.onCancel = { [weak self] in self?.controller?.cancel(reason: "knopf") }
         toolbar.onMax = { [weak self] in self?.fillScreen(via: "knopf") }
+        toolbar.onUndo = { [weak self] in self?.controller?.undo(via: "knopf") }
         toolbar.onFocusBack = { [weak self] in
             guard let self else { return }
             self.window?.makeFirstResponder(self)
@@ -252,6 +317,8 @@ final class OverlayView: NSView {
     }
 
     private func fillScreen(via: String) {
+        flushGestures()
+        controller?.pushHistory()
         let old = rect
         setRect(FrameGeometry.fitted(aspect: format.aspect, in: bounds))
         logMove("maximal-\(via)", from: old)
@@ -268,12 +335,16 @@ final class OverlayView: NSView {
 
     private func beginGesture(_ kind: String) {
         flushContinuous()
+        controller?.pushHistory()
         gestureStart = rect
         gestureKind = kind
     }
 
     private func endGesture() {
-        if let start = gestureStart { logMove(gestureKind, from: start) }
+        if let start = gestureStart {
+            logMove(gestureKind, from: start)
+            controller?.dropHistoryIfUnchanged()
+        }
         gestureStart = nil
     }
 
@@ -281,6 +352,7 @@ final class OverlayView: NSView {
     private func continuous(_ kind: String) {
         if continuousStart != nil && continuousKind != kind { flushContinuous() }
         if continuousStart == nil {
+            controller?.pushHistory()
             continuousStart = rect
             continuousKind = kind
         }
@@ -305,6 +377,7 @@ final class OverlayView: NSView {
 
     private func updateToolbar() {
         let s = Settings.shared
+        toolbar.setUndoEnabled(controller?.canUndo ?? false)
         let out = format.outputSize(s.resolution)
         let native = FrameGeometry.nativePixels(rect, scale: screen.backingScaleFactor)
         let sharp = FrameGeometry.isSharp(native: native, output: out)
@@ -416,18 +489,29 @@ final class OverlayView: NSView {
     }
 
     private func handle(at p: CGPoint) -> FrameHandle? {
-        let rects = handleRects()
-        for (h, r) in rects where h.isCorner && r.insetBy(dx: -8, dy: -8).contains(p) { return h }
-        for (h, r) in rects where !h.isCorner && r.insetBy(dx: -8, dy: -8).contains(p) { return h }
-        let tol: CGFloat = 6
-        let inY = p.y > rect.minY && p.y < rect.maxY
-        let inX = p.x > rect.minX && p.x < rect.maxX
-        if inY && abs(p.x - rect.minX) < tol { return .left }
-        if inY && abs(p.x - rect.maxX) < tol { return .right }
-        if inX && abs(p.y - rect.maxY) < tol { return .top }
-        if inX && abs(p.y - rect.minY) < tol { return .bottom }
+        // Ecken: Quadrat von cornerZone um die Ecke (innen und außen)
+        let corners: [(FrameHandle, CGPoint)] = [
+            (.topLeft, CGPoint(x: rect.minX, y: rect.maxY)), (.topRight, CGPoint(x: rect.maxX, y: rect.maxY)),
+            (.bottomLeft, CGPoint(x: rect.minX, y: rect.minY)), (.bottomRight, CGPoint(x: rect.maxX, y: rect.minY)),
+        ]
+        for (h, c) in corners where abs(p.x - c.x) <= cornerZone && abs(p.y - c.y) <= cornerZone { return h }
+        // Kanten: Streifen von edgeZone beidseits der Linie
+        let inY = p.y > rect.minY - edgeZone && p.y < rect.maxY + edgeZone
+        let inX = p.x > rect.minX - edgeZone && p.x < rect.maxX + edgeZone
+        if inY && abs(p.x - rect.minX) <= edgeZone { return .left }
+        if inY && abs(p.x - rect.maxX) <= edgeZone { return .right }
+        if inX && abs(p.y - rect.maxY) <= edgeZone { return .top }
+        if inX && abs(p.y - rect.minY) <= edgeZone { return .bottom }
         return nil
     }
+
+    /// Nimmt das Overlay hier Klicks an? Nur im Rahmen, in der Griffzone und auf der Werkzeugleiste.
+    func catchesMouse(at p: CGPoint) -> Bool {
+        if !toolbar.isHidden && toolbar.frame.insetBy(dx: -4, dy: -4).contains(p) { return true }
+        return rect.insetBy(dx: -cornerZone, dy: -cornerZone).contains(p) && (rect.contains(p) || handle(at: p) != nil)
+    }
+
+    func updateCursorNow(at p: CGPoint) { updateCursor(at: p) }
 
     private func handleName(_ h: FrameHandle) -> String {
         switch h {
@@ -462,10 +546,8 @@ final class OverlayView: NSView {
             drag = .move(offset: CGVector(dx: p.x - rect.minX, dy: p.y - rect.minY))
             beginGesture("verschieben")
             NSCursor.closedHand.set()
-        } else {
-            drag = .draw(anchor: p, moved: false)
-            beginGesture("aufziehen")
         }
+        // daneben: nichts (dort gehen Klicks normalerweise ohnehin an die Fenster darunter)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -478,11 +560,6 @@ final class OverlayView: NSView {
         case .move(let off):
             let target = CGRect(x: p.x - off.dx, y: p.y - off.dy, width: rect.width, height: rect.height)
             setRect(FrameGeometry.clamped(target, aspect: a, in: bounds))
-        case .draw(let anchor, let moved):
-            if moved || abs(p.x - anchor.x) + abs(p.y - anchor.y) > 5 {
-                setRect(FrameGeometry.spanned(from: anchor, to: p, aspect: a, in: bounds))
-                drag = .draw(anchor: anchor, moved: true)
-            }
         case .none:
             break
         }
@@ -490,11 +567,6 @@ final class OverlayView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        if case .draw(let anchor, let moved) = drag, !moved {
-            // einfacher Klick neben den Rahmen: Rahmen dorthin
-            setRect(FrameGeometry.centered(rect, at: anchor, aspect: format.aspect, in: bounds))
-            gestureKind = "klick-daneben"
-        }
         endGesture()
         drag = .none
         updateCursor(at: p)
@@ -524,7 +596,7 @@ final class OverlayView: NSView {
         } else if rect.contains(p) {
             NSCursor.openHand.set()
         } else {
-            NSCursor.crosshair.set()
+            NSCursor.arrow.set()
         }
     }
 
@@ -534,6 +606,11 @@ final class OverlayView: NSView {
         guard isActive else { super.keyDown(with: event); return }
         let a = format.aspect
         let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
+        if event.keyCode == 6 && event.modifierFlags.contains(.command) {     // ⌘Z
+            Log.event("taste", ["taste": "cmd-z"])
+            controller?.undo(via: "taste")
+            return
+        }
         switch event.keyCode {
         case 53: Log.event("taste", ["taste": "esc"]); controller?.cancel(reason: "esc"); return
         case 36, 76: Log.event("taste", ["taste": "enter"]); controller?.confirm(via: "enter"); return
@@ -581,13 +658,15 @@ final class OverlayToolbar: NSView {
     var onRecord: (() -> Void)?
     var onCancel: (() -> Void)?
     var onMax: (() -> Void)?
+    var onUndo: (() -> Void)?
     var onFocusBack: (() -> Void)?
+    private let undoButton = NSButton(title: "↶ Zurück", target: nil, action: nil)
 
     private let segments = NSSegmentedControl(labels: AspectFormat.allCases.map(\.label),
                                               trackingMode: .selectOne, target: nil, action: nil)
     private let info = NSTextField(labelWithString: "")
     private let hint = NSTextField(labelWithString:
-        "In den Rahmen greifen = verschieben · Ecken/Kanten/Scrollen = Größe · ⌘ halten = darunter klicken (z. B. Webcam-Fenster) · Enter = Aufnehmen · Esc = Abbrechen")
+        "Rahmen ziehen = verschieben · Ecken/Kanten/Scrollen = Größe · daneben klickst du normal · ⌘ halten = auch im Rahmen durchklicken · ⌘Z = zurück · Enter = Aufnehmen · Esc = Abbrechen")
 
     init() {
         super.init(frame: .zero)
@@ -613,13 +692,16 @@ final class OverlayToolbar: NSView {
         let recordButton = NSButton(title: "●  Aufnehmen", target: self, action: #selector(recordClicked))
         recordButton.bezelColor = Theme.critical
         recordButton.font = .systemFont(ofSize: 13, weight: .semibold)
-        for b in [maxButton, cancelButton, recordButton] {
+        undoButton.target = self
+        undoButton.action = #selector(undoClicked)
+        undoButton.toolTip = "Letzten Schritt rückgängig (⌘Z)"
+        for b in [undoButton, maxButton, cancelButton, recordButton] {
             b.bezelStyle = .rounded
             b.refusesFirstResponder = true
         }
         segments.refusesFirstResponder = true
 
-        let row = NSStackView(views: [segments, info, maxButton, cancelButton, recordButton])
+        let row = NSStackView(views: [segments, info, undoButton, maxButton, cancelButton, recordButton])
         row.orientation = .horizontal
         row.spacing = 12
         row.alignment = .centerY
@@ -655,6 +737,9 @@ final class OverlayToolbar: NSView {
     }
 
     @objc private func maxClicked() { onMax?(); onFocusBack?() }
+    @objc private func undoClicked() { onUndo?(); onFocusBack?() }
+
+    func setUndoEnabled(_ on: Bool) { undoButton.isEnabled = on }
     @objc private func cancelClicked() { onCancel?() }
     @objc private func recordClicked() { onRecord?() }
 }

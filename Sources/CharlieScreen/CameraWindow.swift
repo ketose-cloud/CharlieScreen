@@ -34,8 +34,13 @@ enum CameraFormat: String, CaseIterable {
         }
     }
 
-    /// Die drei Ampel-Punkte: rot, gelb, grün.
-    static let dots: [CameraFormat] = [.wide, .square, .portrait]
+    /// Die drei Ampel-Punkte: rot = quer (16:9 ↔ 4:3), gelb = 1:1, grün = hoch (4:5 ↔ 9:16).
+    /// Nochmal auf denselben Punkt klicken wechselt innerhalb der Gruppe.
+    static let dotGroups: [[CameraFormat]] = [[.wide, .classic], [.square], [.portrait, .tall]]
+
+    static func dotIndex(of f: CameraFormat) -> Int? {
+        dotGroups.firstIndex { $0.contains(f) }
+    }
 }
 
 /// Schwebendes Kamera-Fensterchen im macOS-Look: Titelleiste mit den drei Punkten (= Formate), Kameraname,
@@ -257,7 +262,16 @@ final class CameraController: NSObject {
         }
     }
 
-    func dotClicked(_ f: CameraFormat) {
+    /// Formats, das ein Ampel-Punkt gerade setzen würde (fürs Symbol im Punkt).
+    func dotTarget(_ i: Int) -> CameraFormat {
+        let group = CameraFormat.dotGroups[i]
+        if let k = group.firstIndex(of: format) { return group[(k + 1) % group.count] }
+        return CameraFormat(rawValue: Settings.shared.cameraDotChoice(i) ?? "").flatMap { group.contains($0) ? $0 : nil } ?? group[0]
+    }
+
+    func dotClicked(_ i: Int) {
+        let f = dotTarget(i)
+        Settings.shared.setCameraDotChoice(i, f.rawValue)
         onPickFormat?(f, "ampel")
     }
 
@@ -348,12 +362,15 @@ final class CameraView: NSView {
         case none
         case move(startMouse: CGPoint, startOrigin: CGPoint)
         case resize(anchor: CGPoint, dirX: CGFloat, dirY: CGFloat)
+        case edge(EdgeSide, start: CGRect)
         case dot(Int)
     }
+    private enum EdgeSide { case left, right, top, bottom }
     private var drag: Drag = .none
     private var dragStartFrame: CGRect = .zero
     private var scrollStart: CGRect?
-    private let corner: CGFloat = 16
+    private let corner: CGFloat = 20
+    private let edge: CGFloat = 8
 
     init(frame: CGRect, session: AVCaptureSession, controller: CameraController) {
         preview = AVCaptureVideoPreviewLayer(session: session)
@@ -458,7 +475,10 @@ final class CameraView: NSView {
             d.path = CGPath(ellipseIn: CGRect(origin: .zero, size: r.size), transform: nil)
             d.lineWidth = max(0.5, 0.5 * s)
             // Symbol im Punkt: die Form des Formats (wie macOS beim Drüberfahren ×, −, ↔ zeigt)
-            let f = CameraFormat.dots[i]
+            let group = CameraFormat.dotGroups[i]
+            let active = group.contains(format)
+            // im aktiven Punkt: aktuelles Format (ausgefüllt), sonst das Format, das ein Klick setzt
+            let f = active ? format : (controller?.dotTarget(i) ?? group[0])
             let box = r.width * 0.56
             let gw = f.aspect >= 1 ? box : box * f.aspect
             let gh = f.aspect >= 1 ? box / f.aspect : box
@@ -466,7 +486,7 @@ final class CameraView: NSView {
             g.frame = CGRect(origin: .zero, size: r.size)
             g.path = CGPath(rect: CGRect(x: (r.width - gw) / 2, y: (r.height - gh) / 2, width: gw, height: gh), transform: nil)
             g.lineWidth = max(0.8, 1.1 * s)
-            g.fillColor = f == format ? NSColor.black.withAlphaComponent(0.45).cgColor : nil
+            g.fillColor = active ? NSColor.black.withAlphaComponent(0.45).cgColor : nil
             g.isHidden = !hoveringBar
         }
 
@@ -483,14 +503,21 @@ final class CameraView: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    /// Alle vier Ecken skalieren (die Ampel-Punkte haben Vorrang, sie werden vorher geprüft).
     private func cornerHit(_ p: CGPoint) -> (CGFloat, CGFloat)? {
         let nearLeft = p.x < corner, nearRight = p.x > bounds.width - corner
         let nearBottom = p.y < corner, nearTop = p.y > bounds.height - corner
         if (nearLeft || nearRight) && (nearBottom || nearTop) {
-            // oben links liegt die Ampel – dort nicht skalieren
-            if nearTop && nearLeft && chrome { return nil }
             return (nearRight ? 1 : -1, nearTop ? 1 : -1)
         }
+        return nil
+    }
+
+    private func edgeHit(_ p: CGPoint) -> EdgeSide? {
+        if p.x < edge { return .left }
+        if p.x > bounds.width - edge { return .right }
+        if p.y < edge { return .bottom }
+        if p.y > bounds.height - edge { return .top }
         return nil
     }
 
@@ -511,6 +538,8 @@ final class CameraView: NSView {
             let f = window.frame
             let anchor = CGPoint(x: dx > 0 ? f.minX : f.maxX, y: dy > 0 ? f.minY : f.maxY)
             drag = .resize(anchor: anchor, dirX: dx, dirY: dy)
+        } else if let side = edgeHit(p) {
+            drag = .edge(side, start: window.frame)
         } else {
             drag = .move(startMouse: NSEvent.mouseLocation, startOrigin: window.frame.origin)
             NSCursor.closedHand.set()
@@ -531,6 +560,27 @@ final class CameraView: NSView {
             w = min(max(w, CameraController.minWidth), maxW)
             let h = controller.height(forWidth: w)
             controller.setPanelFrame(CGRect(x: dx > 0 ? a.x : a.x - w, y: dy > 0 ? a.y : a.y - h, width: w, height: h))
+        case .edge(let side, let f):
+            // Kante ziehen: gegenüberliegende Kante bleibt, die andere Achse bleibt mittig
+            let maxW = (window.screen ?? NSScreen.main)?.frame.width ?? 3000
+            var w: CGFloat
+            switch side {
+            case .left: w = f.maxX - m.x
+            case .right: w = m.x - f.minX
+            case .top, .bottom:
+                let h = side == .top ? m.y - f.minY : f.maxY - m.y
+                w = (h - controller.barHeight(forWidth: f.width)) * controller.format.aspect
+            }
+            w = min(max(w, CameraController.minWidth), maxW)
+            let h = controller.height(forWidth: w)
+            let r: CGRect
+            switch side {
+            case .left: r = CGRect(x: f.maxX - w, y: f.midY - h / 2, width: w, height: h)
+            case .right: r = CGRect(x: f.minX, y: f.midY - h / 2, width: w, height: h)
+            case .top: r = CGRect(x: f.midX - w / 2, y: f.minY, width: w, height: h)
+            case .bottom: r = CGRect(x: f.midX - w / 2, y: f.maxY - h, width: w, height: h)
+            }
+            controller.setPanelFrame(r)
         case .dot, .none:
             break
         }
@@ -543,9 +593,10 @@ final class CameraView: NSView {
         switch drag {
         case .move: kind = "verschoben"
         case .resize: kind = "groesse-ecke"
+        case .edge: kind = "groesse-kante"
         case .dot(let i):
             dotLayers[i].opacity = 1
-            if dotHit(p) == i { controller?.dotClicked(CameraFormat.dots[i]) }
+            if dotHit(p) == i { controller?.dotClicked(i) }
         case .none: break
         }
         drag = .none
@@ -601,9 +652,11 @@ final class CameraView: NSView {
             NSCursor.pointingHand.set()
         } else if cornerHit(p) != nil {
             NSCursor.crosshair.set()
+        } else if let side = edgeHit(p) {
+            (side == .left || side == .right ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).set()
         } else {
             NSCursor.openHand.set()
         }
-        toolTip = dotHit(p).map { "Format \(CameraFormat.dots[$0].label)" }
+        toolTip = dotHit(p).map { "Format \(controller?.dotTarget($0).label ?? "")" }
     }
 }

@@ -68,6 +68,12 @@ Farb-Tags, Datenrate).
   4:5, 9:16), mittig zugeschnitten mit `resizeAspectFill`. Neu ist auch ein **macOS-Fensterrahmen** (Titelleiste, die mit der Breite
   skaliert, maximal 28 pt, Ampel, Kameraname, Schatten). Die **Ampel-Punkte sind Format-Knöpfe**: rot 16:9, gelb 1:1, grün 4:5
   (`CameraFormat.dots`). Beim Drüberfahren zeigen sie die Form des Formats. Der Rahmen ist abschaltbar.
+- **0.5.0** – Bericht 19:33: Ein versehentlicher Klick neben den Rahmen hat ihn nach 0,0 verschoben („klick-daneben“). Jetzt nimmt das
+  Overlay nur noch im Rahmen, in der Griffzone (Kanten ±10 pt, Ecken 22 pt) und auf der Werkzeugleiste Klicks an. Daneben geht alles
+  an die Fenster darunter (`SelectionController.routeMouse`, 60 Hz, setzt `ignoresMouseEvents` je Panel). Klick-daneben und
+  Neu-Aufziehen sind entfernt. **⌘Z / „↶ Zurück“** macht Rahmen- und Formatänderungen rückgängig (`history`). Kamera: Größe an allen
+  vier Ecken und Kanten ändern; die Ampel-Punkte sind Gruppen, ein zweiter Klick wechselt innerhalb (rot 16:9 ↔ 4:3, grün 4:5 ↔ 9:16),
+  die letzte Wahl je Punkt wird gemerkt (`cameraDot<i>`). Der Nutzer will meist 4:3.
 
 ## Design-Entscheidungen
 - **Eigene schlanke App statt BetterCapture-Fork:** Der Nutzer braucht nur Bereich + Format + Systemton. BetterCapture braucht Xcode
